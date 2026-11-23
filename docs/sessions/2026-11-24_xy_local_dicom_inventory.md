@@ -1,0 +1,24 @@
+# 湘雅本地原始 DICOM 序列覆盖与重扫核查
+
+在本地 Windows 仓库 `D:\projects\efny-pipeline` 执行。开始时为 Git `8334465`，工作区干净。只读输入为 `E:\brain-project\neuro-data\xiangya\raw` 下 134 个目录，以及 `X:\xuhaoshu\code\XY_dcm2bids` 的现有 MATLAB 脚本。THU 使用仓库当前 `scripts/neuroimaging/dicom2bids_checked.m`、既有文件夹清单和会话记录作对照，本机未找到 THU 脚本配置的原始输入。无集群作业。
+
+使用 Python 3.12.9、pydicom 3.0.2 和 `D:\software\MRIcroGL_windows\MRIcroGL\Resources\dcm2niix.exe`（v1.0.20220720）。用于本次核查的独立脚本及清单位于 `D:\XY_DICOM_inventory_20261124`，与前一日的共享目录审计分开保存。临时 pydicom 环境通过 `uv run --no-sync` 获取。按每个候选文件夹的文件名排序取样，在含序列名的文件夹均匀取 7 点，在其余文件夹均匀取 33 点，均补上首尾各三个文件，去除重复抽样位点。用 `pydicom.dcmread(..., stop_before_pixels=True)` 读头部，按 Study、Series 和 SOP UID 识别影像。完成 40,865 个候选文件头核查，18 个目录还逐文件读取，共 65,546 个唯一影像 SOP。与抽查对照时，这 18 个目录只额外发现了定位像的 Series UID。
+
+```powershell
+$xySource = 'E:\brain-project\neuro-data\xiangya\raw'
+$xyAudit = 'D:\XY_DICOM_inventory_20261124'
+uv run --no-sync --python 3.12 --with pydicom python `
+  "$xyAudit\triage.py" $xySource "$xyAudit\triage-standard.jsonl" 6
+uv run --no-sync --python 3.12 --with pydicom python `
+  "$xyAudit\inventory.py" $xySource "$xyAudit\records.jsonl" 6 `
+  104 105 106 107 108 110 111 113 114 115 116 117
+uv run --no-sync --python 3.12 --with pydicom python `
+  "$xyAudit\inventory.py" $xySource "$xyAudit\focused.jsonl" 6 148 174 183 202 160 224
+.venv\Scripts\python.exe "$xyAudit\summarize.py" $xyAudit write
+```
+
+`repeat_candidates.json` 保存重复采集候选的日期、编号、Study 序号、采集时间及 Series UID。混装目录抽样得出的序列暂不估算实例数。`record_coverage.json` 保存目录级覆盖。134 个目录中有 44 个出现同类型不同采集时刻或 Study 的影像，其中至少 35 个有同 Study 内重扫。完整盘点确认本地 148、202 缺少三种任务 BOLD，174、183 缺少 switch，202 也缺少主 DWI 及反向 b=0。160 的无 `_TASK` 标记 PA 与 AP 各为 94、136 个实例，与前次缺片审计一致。
+
+编号 296 的 SST 通过单个短路径 junction 只读暴露给 dcm2niix，参数为 `-g i -d 0 -a n -i n -b y -ba y -m n -z n -w 2 -f series_%s_%j`。转换器退出码为 0，NIfTI 头确认 335 卷和 TR 2 秒。该 NIfTI 与 junction 已移除，转换日志和 JSON 留在审计目录。全部 11 份 `SST_0702` CSV 另核对了所需字段、试次计数、触发零点及采集窗。未运行 MATLAB 批转换或完整 BIDS 验证，未给跨 Study 候选指定最终访视。
+
+覆盖结果、与 THU 的差异及取舍依据见 [湘雅 DICOM 转 NIfTI 与 BIDS 逻辑审计](../xy_dicom_conversion_audit.md)。
