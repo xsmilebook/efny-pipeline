@@ -82,10 +82,20 @@ def check_conversion(converter):
             "key_resp.corr,Trial_loop_list\n10,2,13,14,0,0back\n,,15,17,0,2back\n",
             encoding="utf-8",
         )
+        for day in ("03", "04"):
+            folder = raw / f"XY_202501{day}_007_TEST" / "DICOM"
+            folder.mkdir(parents=True)
+            write_series(folder, generate_uid(), 2, t1, 1, "091000")
 
         args = ", ".join("'" + str(p).replace("'", "''") + "'" for p in (raw, work, bids, converter))
-        subprocess.run(["matlab", "-batch", f"addpath('{scripts.as_posix()}'); dicom2bids_XY('all', {args})"],
-                       check=True)
+        command = (f"addpath('{scripts.as_posix()}'); dicom2bids_XY('all', {args}); "
+                   "pool=gcp('nocreate'); assert(pool.NumWorkers == 4);")
+        subprocess.run(["matlab", "-batch", command], check=True)
+        assert json.loads((bids / "dataset_description.json").read_text())["DatasetType"] == "raw"
+        for day in ("01", "02", "03", "04"):
+            label = f"sub-XY202501{day}0007"
+            assert (bids / label / "anat" / f"{label}_T1w.nii.gz").is_file()
+            assert (work / label / "series.tsv").is_file()
         for date, expected in [("20250101", norm), ("20250102", original)]:
             label = f"sub-XY{date}0007"
             with (work / label / "series.tsv").open(encoding="utf-8-sig", newline="") as stream:

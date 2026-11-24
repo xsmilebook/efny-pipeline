@@ -1,4 +1,4 @@
-function dicom2bids_XY(records, rawFolder, workFolder, bidsFolder, dcm2niix)
+function dicom2bids_XY(records, rawFolder, workFolder, bidsFolder, dcm2niix, workerCount)
 %DICOM2BIDS_XY Convert named Xiangya records, or "all", to dated BIDS subjects.
 % Work products are private series/event provenance. Raw DICOMs are read only.
 arguments
@@ -7,6 +7,7 @@ arguments
     workFolder (1,1) string = "E:\brain-project\neuro-data\xiangya\conversion_work"
     bidsFolder (1,1) string = "E:\brain-project\neuro-data\xiangya\BIDS"
     dcm2niix (1,1) string = "D:\software\MRIcroGL_windows\MRIcroGL\Resources\dcm2niix.exe"
+    workerCount (1,1) double {mustBeInteger, mustBePositive} = 4
 end
 roots = [rawFolder, workFolder, bidsFolder];
 for index = 1:3
@@ -33,7 +34,10 @@ assert(numel(unique(labels)) == numel(labels), 'Multiple raw folders map to one 
 if isequal(records, "all")
     records = names;
 end
-assert(~isempty(records) && all(ismember(records(:), names)), 'Unknown or empty XY input list.');
+[known, positions] = ismember(records(:), names);
+assert(~isempty(records) && all(known), 'Unknown or empty XY input list.');
+assert(numel(unique(positions)) == numel(records), 'Duplicate XY record in the batch.');
+subjects = labels(positions);
 assert(isfile(dcm2niix), 'Missing dcm2niix: %s', dcm2niix);
 if ~isfolder(workFolder), mkdir(workFolder); end
 if ~isfolder(bidsFolder), mkdir(bidsFolder); end
@@ -45,19 +49,33 @@ else
     python = fullfile(repo, '.venv', 'bin', 'python');
 end
 assert(isfile(python), 'Prepare the project environment with uv sync --locked.');
-failures = strings(0, 1);
-for record = reshape(records, 1, [])
-    subject = labels(names == record);
+if isscalar(records)
+    convertRecord(records, subjects, rawFolder, workFolder, bidsFolder, dcm2niix, python, toolDir);
+    return;
+end
+workers = min(workerCount, numel(records));
+if workers > 1
+    pool = gcp('nocreate');
+    if isempty(pool)
+        pool = parpool('Processes', workers);
+    end
+    assert(isa(pool, 'parallel.ProcessPool'), 'Use a process pool for XY DICOM conversion.');
+    workers = min(workers, pool.NumWorkers);
+else
+    workers = 0; % A zero parfor limit runs the batch on the MATLAB client.
+end
+fprintf('Converting %d XY records, up to %d at a time.\n', numel(records), max(1, workers));
+failures = strings(numel(records), 1);
+parfor (index = 1:numel(records), workers)
+    record = records(index);
     try
-        convertRecord(record, subject, rawFolder, workFolder, bidsFolder, dcm2niix, python, toolDir);
+        convertRecord(record, subjects(index), rawFolder, workFolder, bidsFolder, dcm2niix, python, toolDir);
     catch exception
-        if isscalar(records)
-            rethrow(exception);
-        end
-        failures(end + 1) = record + ": " + string(exception.message); %#ok<AGROW>
-        warning('DICOM2BIDS:SubjectFailed', '%s', failures(end));
+        failures(index) = record + ": " + string(exception.message);
+        warning('DICOM2BIDS:SubjectFailed', '%s failed: %s', record, exception.message);
     end
 end
+failures = failures(failures ~= "");
 assert(isempty(failures), 'Failed XY records:\n%s', strjoin(failures, newline));
 end
 

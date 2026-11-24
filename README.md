@@ -257,8 +257,12 @@ The default raw, private work and BIDS directories are sibling directories
 named `raw`, `conversion_work` and `BIDS` under
 `E:\brain-project\neuro-data\xiangya`. The example produces
 `BIDS/sub-XY202508160283/`. Pass a string array of raw directory names or
-`"all"` for a batch. To set all paths explicitly use
-`dicom2bids_XY(records, rawFolder, workFolder, bidsFolder, dcm2niix)`.
+`"all"` for a batch. `dicom2bids_XY("all")` converts up to four records
+concurrently using MATLAB Parallel Computing Toolbox and a process pool.
+A single record runs directly. The optional sixth argument sets the maximum
+worker count: `dicom2bids_XY(records, rawFolder, workFolder, bidsFolder, dcm2niix, workerCount)`.
+Use 1 for serial batch execution. An existing process pool with fewer workers
+limits concurrency to its size.
 For XY, a missing participant RT column produces `n/a` in `response_time`
 for every retained trial. The private `events_sources.tsv` flags an absent
 column. The scanner-trigger RT is still required to calculate event onsets.
