@@ -22,3 +22,7 @@ uv run --no-sync --python 3.12 --with pydicom python `
 编号 296 的 SST 通过单个短路径 junction 只读暴露给 dcm2niix，参数为 `-g i -d 0 -a n -i n -b y -ba y -m n -z n -w 2 -f series_%s_%j`。转换器退出码为 0，NIfTI 头确认 335 卷和 TR 2 秒。该 NIfTI 与 junction 已移除，转换日志和 JSON 留在审计目录。全部 11 份 `SST_0702` CSV 另核对了所需字段、试次计数、触发零点及采集窗。未运行 MATLAB 批转换或完整 BIDS 验证，未给跨 Study 候选指定最终访视。
 
 覆盖结果、与 THU 的差异及取舍依据见 [湘雅 DICOM 转 NIfTI 与 BIDS 逻辑审计](../xy_dicom_conversion_audit.md)。
+
+## 人工复核工作簿
+
+按用户要求，将旧审计目录中的主要结果整理至 `E:\brain-project\neuro-data\xiangya\湘雅_DICOM审计_2026-11-24.xlsx`。工作簿提供 134 行采集覆盖表、85 个重扫组合及其 220 条候选序列明细。重扫复核表预留保留候选号和复核备注，候选明细保留 Series UID、采集时间及计数依据。保存后与源清单逐行核对，并验证了筛选和冻结表头。原审计目录 `D:\XY_DICOM_inventory_20261124` 已移入回收站，上述命令保留为原审计的执行记录。
