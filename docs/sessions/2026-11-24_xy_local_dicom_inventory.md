@@ -43,3 +43,7 @@ uv run --no-sync --python 3.12 --with pydicom python `
 本机 MATLAB R2025a、dcm2niix v1.0.20220720、pydicom 3.0.2。工作区基线为 `3a8b645` 加本次实现。对 E 盘原始 283 号在仓库临时目录执行单记录转换，核对选择表、NIfTI 维度、同 Study 前置场图双向关联和梯度文件。三段静息各 180 帧，SST、switch、nback 分别为 335、209、219 帧。nback CSV 缺少反应时列，遵从 THU 字段规则，写出影像并报告事件失败。160 号做头部检查。对 283 号原始 T1 与三帧静息组成的小样本，分别验证无 NORM 回退、去重及缺少场图。未生成全批正式 BIDS。
 
 合成回归命令为 `uv run --locked python tests/test_xy_dicom2bids.py "D:\software\MRIcroGL_windows\MRIcroGL\Resources\dcm2niix.exe"`，调用真实 MATLAB 和 dcm2niix，覆盖二维切片组成的 BOLD、180/181 帧选择、最长后取最新、两个日期的同编号记录及两类 T1 选择。
+
+### 反应时缺列与全批事件生成
+
+在工作区基线 5b4be25 上修改 XY 的事件规则。被试反应时整列缺失时逐试次写入 n/a，保留扫描触发零点、事件持续时间、试次条件和原始正确性。THU 使用原有必需字段。用 MATLAB R2025a 对本地原始目录中的 134 条记录、每条三项任务，在临时目录按改前和改后规则分别选择 CSV 并写出 TSV。共 394 个有对应任务 BOLD 的组合。初版仅 283 号 nback 失败；新规则全部写出，原已成功的 393 份内容一致。283 号有 120 条事件、14 条持续时间缺失。另在合成回归中覆盖了缺少被试反应时仍能按原触发计算事件的情形。临时结果未发布到正式 BIDS。

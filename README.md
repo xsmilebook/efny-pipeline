@@ -259,6 +259,9 @@ named `raw`, `conversion_work` and `BIDS` under
 `BIDS/sub-XY202508160283/`. Pass a string array of raw directory names or
 `"all"` for a batch. To set all paths explicitly use
 `dicom2bids_XY(records, rawFolder, workFolder, bidsFolder, dcm2niix)`.
+For XY, a missing participant RT column produces `n/a` in `response_time`
+for every retained trial. The private `events_sources.tsv` flags an absent
+column. The scanner-trigger RT is still required to calculate event onsets.
 Existing subject outputs are protected. See the
 [XY selection rules and verification](docs/xy_dicom_conversion_audit.md).
 

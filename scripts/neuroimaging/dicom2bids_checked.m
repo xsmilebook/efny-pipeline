@@ -176,7 +176,7 @@ end
 keptTasks = unique(string({series(strcmp({series.kind}, 'bold') & ...
     [series.selected]).taskName}));
 keptTasks(keptTasks == "rest") = [];
-eventSources = writeEvents(psychDir, bidsSubjectDir, subjectPrefix, keptTasks);
+eventSources = writeEvents(psychDir, bidsSubjectDir, subjectPrefix, keptTasks, isXY);
 if isXY
     assert(any([series.selected]), 'No supported image retained for %s.', subjectPrefix);
     for index = reshape(find(strcmp({series.kind}, 'bold') & [series.selected]), 1, [])
@@ -1153,7 +1153,7 @@ assert(success, 'Failed to copy %s to %s: %s', source, destination, message);
 end
 
 
-function sources = writeEvents(psychDir, bidsSubjectDir, subjectPrefix, keptTasks)
+function sources = writeEvents(psychDir, bidsSubjectDir, subjectPrefix, keptTasks, allowMissingResponseTime)
 %WRITEEVENTS Convert supported PsychoPy CSV files to BIDS events.
 %
 % keptTasks lists the task BOLD acquisitions retained for one participant.
@@ -1163,6 +1163,7 @@ keptTasks = unique(lower(string(keptTasks)), 'stable');
 sources = table(keptTasks(:), strings(numel(keptTasks), 1), false(numel(keptTasks), 1), ...
     'VariableNames', {'task','source','written'});
 sources.reason = strings(height(sources), 1);
+sources.responseTimeColumnMissing = false(height(sources), 1);
 supportedTasks = ["sst", "nback", "switch"];
 assert(all(ismember(keptTasks, supportedTasks)), ...
     'Unsupported event task requested for %s: %s', ...
@@ -1196,7 +1197,8 @@ for task = reshape(keptTasks, 1, [])
             csvFiles(matches), subjectPrefix, task);
         csvPath = fullfile(csvFile.folder, csvFile.name);
         sources.source(sources.task == task) = string(csvPath);
-        events = buildEventsTable(csvPath, task);
+        [events, rtMissing] = buildEventsTable(csvPath, task, allowMissingResponseTime);
+        sources.responseTimeColumnMissing(sources.task == task) = rtMissing;
         events = prepareEventsForBids(events, csvPath);
         outputPath = fullfile(bidsSubjectDir, 'func', ...
             sprintf('%s_task-%s_events.tsv', subjectPrefix, task));
@@ -1294,11 +1296,11 @@ key = posixtime(value);
 end
 
 
-function events = buildEventsTable(csvPath, task)
+function [events, rtMissing] = buildEventsTable(csvPath, task, allowMissingResponseTime)
 %BUILDEVENTSTABLE Convert one PsychoPy task CSV to BIDS event timing.
 
 psych = readtable(csvPath, 'VariableNamingRule', 'preserve');
-columns = eventColumnNames(psych, task, csvPath);
+columns = eventColumnNames(psych, task, csvPath, allowMissingResponseTime);
 mriStarted = psych.(columns.mriStarted);
 mriRt = psych.(columns.mriRt);
 mriStartTime = mriStarted(1) + mriRt(1);
@@ -1313,7 +1315,13 @@ events = table('Size', [rowCount, 5], ...
 trialFixStarted = psych.(columns.trialFixStarted);
 events.onset = trialFixStarted - mriStartTime;
 events.duration = psych.(columns.keyRespStopped) - trialFixStarted;
-events.response_time = psych.(columns.keyRespRt);
+rtMissing = isempty(columns.keyRespRt);
+if rtMissing
+    % PsychoPy may omit the entire participant RT column; preserve trial timing.
+    events.response_time = nan(rowCount, 1);
+else
+    events.response_time = psych.(columns.keyRespRt);
+end
 events.value = psych.(columns.keyRespCorr);
 
 switch task
@@ -1363,43 +1371,47 @@ text(isnan(values)) = "n/a";
 end
 
 
-function columns = eventColumnNames(inputTable, task, csvPath)
+function columns = eventColumnNames(inputTable, task, csvPath, allowMissingResponseTime)
 %EVENTCOLUMNNAMES Resolve the documented PsychoPy columns for one task.
 
 columns = struct( ...
-    'mriStarted', requiredColumnName(inputTable, ...
+    'mriStarted', eventColumnName(inputTable, ...
         ["MRI_Signal_s.started", "MRI_Signal_s_started"], csvPath), ...
-    'mriRt', requiredColumnName(inputTable, ...
+    'mriRt', eventColumnName(inputTable, ...
         ["MRI_Signal_s.rt", "MRI_Signal_s_rt"], csvPath), ...
-    'trialFixStarted', requiredColumnName(inputTable, ...
+    'trialFixStarted', eventColumnName(inputTable, ...
         ["Trial_fix.started", "Trial_fix_started"], csvPath), ...
-    'keyRespStopped', requiredColumnName(inputTable, ...
+    'keyRespStopped', eventColumnName(inputTable, ...
         ["key_resp.stopped", "key_resp_stopped"], csvPath), ...
-    'keyRespRt', requiredColumnName(inputTable, ...
-        ["key_resp.rt", "key_resp_rt"], csvPath), ...
-    'keyRespCorr', requiredColumnName(inputTable, ...
+    'keyRespRt', eventColumnName(inputTable, ...
+        ["key_resp.rt", "key_resp_rt"], csvPath, allowMissingResponseTime), ...
+    'keyRespCorr', eventColumnName(inputTable, ...
         ["key_resp.corr", "key_resp_corr"], csvPath), ...
     'bad', '', ...
     'trialLoopList', '');
 
 switch task
     case "sst"
-        columns.bad = requiredColumnName(inputTable, "bad", csvPath);
+        columns.bad = eventColumnName(inputTable, "bad", csvPath);
     case {"nback", "switch"}
-        columns.trialLoopList = requiredColumnName( ...
+        columns.trialLoopList = eventColumnName( ...
             inputTable, "Trial_loop_list", csvPath);
 end
 end
 
 
-function columnName = requiredColumnName(inputTable, acceptedNames, csvPath)
-%REQUIREDCOLUMNNAME Match one required raw header and reject ambiguity.
+function columnName = eventColumnName(inputTable, acceptedNames, csvPath, allowMissing)
+%EVENTCOLUMNNAME Match a raw header, rejecting ambiguous aliases.
 
 names = string(inputTable.Properties.VariableNames);
 normalized = lower(strtrim(erase(names, char(65279))));
 acceptedNames = string(acceptedNames);
 acceptedNormalized = lower(strtrim(erase(acceptedNames, char(65279))));
 matches = find(ismember(normalized, acceptedNormalized));
+if isempty(matches) && nargin == 4 && allowMissing
+    columnName = '';
+    return;
+end
 assert(isscalar(matches), ...
     ['Expected exactly one of [%s] in %s; actual PsychoPy headers: ', ...
      '%s'], strjoin(cellstr(acceptedNames), ' | '), csvPath, ...

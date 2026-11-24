@@ -74,6 +74,14 @@ def check_conversion(converter):
         write_series(first, study, 6, rest + "2", 2, "095000")
         latest = write_series(first, study, 7, rest + "2", 3, "094000")
         write_series(first, study, 8, rest + "2", 3, "093000")
+        write_series(first, study, 9, "sms4_bold_nback", 3, "100000")
+        psych = first.parent / "PSYCH"
+        psych.mkdir()
+        (psych / "test_nback_run.csv").write_text(
+            "MRI_Signal_s.started,MRI_Signal_s.rt,Trial_fix.started,key_resp.stopped,"
+            "key_resp.corr,Trial_loop_list\n10,2,13,14,0,0back\n,,15,17,0,2back\n",
+            encoding="utf-8",
+        )
 
         args = ", ".join("'" + str(p).replace("'", "''") + "'" for p in (raw, work, bids, converter))
         subprocess.run(["matlab", "-batch", f"addpath('{scripts.as_posix()}'); dicom2bids_XY('all', {args})"],
@@ -85,6 +93,11 @@ def check_conversion(converter):
             assert rows[expected]["selected"] == "1" and rows[expected]["fileCount"] == "2"
             assert nib.load(bids / label / "anat" / f"{label}_T1w.nii.gz").shape == (8, 8, 2)
             if date == "20250101":
+                event_path = bids / label / "func" / f"{label}_task-nback_events.tsv"
+                with event_path.open(encoding="utf-8-sig", newline="") as stream:
+                    events = list(csv.DictReader(stream, delimiter="\t"))
+                assert [(r["onset"], r["duration"], r["trial_type"], r["response_time"], r["value"])
+                        for r in events] == [("1", "1", "0back", "n/a", "0"), ("3", "2", "2back", "n/a", "0")]
                 assert rows[private_norm]["prescanNormalized"] == "1"
                 assert rows[plain]["prescanNormalized"] == "0"
                 assert rows[long]["over180"] == "1" and rows[long]["selected"] == "0"
