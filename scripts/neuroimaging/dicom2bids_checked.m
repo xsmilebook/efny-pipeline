@@ -1,33 +1,34 @@
 function dicom2bids_checked(sourceFolderName, dcm2niix, ...
-    niftiFolder, bidsFolder, rawFolder)
+    niftiFolder, bidsFolder, rawFolder, xyInventory)
 %DICOM2BIDS_CHECKED Convert imaging and task events for one participant.
 %
 % All source scan containers are merged into one BIDS session. Source scan
 % identity is retained internally for rescan selection and fieldmap linkage.
 
 sourceFolderName = char(string(sourceFolderName));
-subjectParts = regexpi(sourceFolderName, ...
-    '^THU[_-](\d{8})[_-](\d{3,4})(?:[_-].*)?$', 'tokens', 'once');
-assert(~isempty(subjectParts), ...
-    'Unexpected subject folder name: %s', sourceFolderName);
-subjectPrefix = sprintf('sub-THU%s%04d', ...
-    subjectParts{1}, str2double(subjectParts{2}));
-
-subjectRawDir = fullfile(rawFolder, sourceFolderName);
-dicomRoot = fullfile(subjectRawDir, 'MRIdata');
-psychDir = fullfile(subjectRawDir, 'PSYCH');
+isXY = nargin == 6;
+if isXY
+    subjectPrefix = xyInventory.subjectPrefix;
+    psychDir = xyInventory.psych;
+    [series, scanGroups] = inspectXYSeries(xyInventory.series);
+else
+    subjectParts = regexpi(sourceFolderName, ...
+        '^THU[_-](\d{8})[_-](\d{3,4})(?:[_-].*)?$', 'tokens', 'once');
+    assert(~isempty(subjectParts), 'Unexpected subject folder name: %s', sourceFolderName);
+    subjectPrefix = sprintf('sub-THU%s%04d', subjectParts{1}, str2double(subjectParts{2}));
+    subjectRawDir = fullfile(rawFolder, sourceFolderName);
+    dicomRoot = fullfile(subjectRawDir, 'MRIdata');
+    psychDir = fullfile(subjectRawDir, 'PSYCH');
+    assert(isfolder(dicomRoot), 'Missing MRIdata folder: %s', dicomRoot);
+    scanGroups = discoverScanGroups(dicomRoot);
+    assert(~isempty(scanGroups), ...
+        'No scan container with recognized sequence folders under %s', dicomRoot);
+    series = inspectSeries(scanGroups);
+    [series, fmapPairs] = selectSeries(series, scanGroups, subjectPrefix);
+    series = assignBidsDestinations(series, subjectPrefix);
+    validateUniqueDestinations(series);
+end
 bidsSubjectDir = fullfile(bidsFolder, subjectPrefix);
-
-assert(isfolder(dicomRoot), 'Missing MRIdata folder: %s', dicomRoot);
-
-scanGroups = discoverScanGroups(dicomRoot);
-assert(~isempty(scanGroups), ...
-    'No scan container with recognized sequence folders under %s', dicomRoot);
-
-series = inspectSeries(scanGroups);
-[series, fmapPairs] = selectSeries(series, scanGroups, subjectPrefix);
-series = assignBidsDestinations(series, subjectPrefix);
-validateUniqueDestinations(series);
 
 niftiSubjectDir = fullfile(niftiFolder, subjectPrefix);
 assert(~isfolder(niftiSubjectDir), ...
@@ -37,8 +38,41 @@ assert(~isfolder(bidsSubjectDir), ...
 
 mkdir(niftiSubjectDir);
 
+if isXY
+    % Rank BOLD rescans by actual volumes, including slice and multiframe exports.
+    for index = reshape(find(strcmp({series.kind}, 'bold')), 1, [])
+        try
+            series(index) = convertXYSeries(series(index), dcm2niix, niftiSubjectDir);
+            series(index).volumeCount = niftiVolumeCount(series(index).convertedImage);
+        catch exception
+            series(index).note = exception.message;
+            warning('DICOM2BIDS:BoldConversionFailed', '%s %s: %s', ...
+                subjectPrefix, series(index).uid, exception.message);
+        end
+    end
+    [series, fmapPairs] = selectSeries(series, scanGroups, subjectPrefix);
+    series = assignBidsDestinations(series, subjectPrefix);
+    validateUniqueDestinations(series);
+end
 selectedIndices = find([series.selected]);
 for index = reshape(selectedIndices, 1, [])
+    if isXY
+        if isempty(series(index).convertedImage)
+            if strcmp(series(index).kind, 'fmap')
+                try
+                    series(index) = convertXYSeries(series(index), dcm2niix, niftiSubjectDir);
+                catch exception
+                    warning('DICOM2BIDS:FieldmapConversionFailed', '%s: %s', ...
+                        series(index).uid, exception.message);
+                    series(index).selected = false;
+                    series(index).note = exception.message;
+                end
+            else
+                series(index) = convertXYSeries(series(index), dcm2niix, niftiSubjectDir);
+            end
+        end
+        continue;
+    end
     conversionDir = fullfile(niftiSubjectDir, ...
         sprintf('scan_%03d', series(index).scanIndex), series(index).name);
     try
@@ -68,8 +102,22 @@ for index = reshape(selectedIndices, 1, [])
 end
 
 [series, fmapPairs] = dropFailedFieldmapPairs(series, fmapPairs, subjectPrefix);
-validateBoldFieldmapAssignments(series, fmapPairs, subjectPrefix);
-validateConvertedFieldmapPairs(series, fmapPairs);
+if isXY
+    for pair = reshape(fmapPairs, 1, [])
+        try
+            validateConvertedFieldmapPairs(series, pair);
+        catch exception
+            warning('DICOM2BIDS:InvalidFieldmap', '%s run %d: %s', ...
+                subjectPrefix, pair.run, exception.message);
+            [series([pair.apSeriesIndex, pair.paSeriesIndex]).selected] = deal(false);
+            [series([pair.apSeriesIndex, pair.paSeriesIndex]).note] = deal(exception.message);
+        end
+    end
+    [series, fmapPairs] = dropFailedFieldmapPairs(series, fmapPairs, subjectPrefix);
+else
+    validateBoldFieldmapAssignments(series, fmapPairs, subjectPrefix);
+    validateConvertedFieldmapPairs(series, fmapPairs);
+end
 
 selectedIndices = find([series.selected]);
 for index = reshape(selectedIndices, 1, [])
@@ -128,7 +176,24 @@ end
 keptTasks = unique(string({series(strcmp({series.kind}, 'bold') & ...
     [series.selected]).taskName}));
 keptTasks(keptTasks == "rest") = [];
-writeEvents(psychDir, bidsSubjectDir, subjectPrefix, keptTasks);
+eventSources = writeEvents(psychDir, bidsSubjectDir, subjectPrefix, keptTasks);
+if isXY
+    assert(any([series.selected]), 'No supported image retained for %s.', subjectPrefix);
+    for index = reshape(find(strcmp({series.kind}, 'bold') & [series.selected]), 1, [])
+        if isempty(fmapIdentifiersForBold(fmapPairs, index))
+            series(index).note = 'No eligible fieldmap';
+            warning('DICOM2BIDS:MissingFieldmap', '%s %s (%s) has no eligible fieldmap.', ...
+                subjectPrefix, series(index).logicalKey, series(index).uid);
+        end
+    end
+    report = struct2table(rmfield(series, {'files','convertedImage','convertedJson', ...
+        'convertedBvec','convertedBval'}), 'AsArray', true);
+    report.over180 = strcmp(report.taskName, 'rest') & report.volumeCount > 180;
+    writetable(report, fullfile(niftiSubjectDir, 'series.tsv'), ...
+        'FileType', 'text', 'Delimiter', '\t');
+    writetable(eventSources, fullfile(niftiSubjectDir, 'events_sources.tsv'), ...
+        'FileType', 'text', 'Delimiter', '\t');
+end
 end
 
 
@@ -241,6 +306,76 @@ record = struct( ...
 end
 
 
+function [series, scans] = inspectXYSeries(rows)
+%INSPECTXYSERIES Map UID-grouped DICOM headers onto the shared THU protocols.
+assert(~isempty(rows), 'No MR DICOM series found in the XY source record.');
+[studies, ~, studyIndex] = unique(string({rows.study}), 'sorted');
+scans = struct('relativePath', cellstr(studies));
+template = seriesTemplate();
+template.uid = '';
+template.study = '';
+template.studyTime = NaN;
+template.encoding = '';
+template.protocolField = '';
+template.files = {};
+template.volumeCount = NaN;
+template.note = '';
+template.unevenSlices = false;
+series = repmat(template, 0, 1);
+for index = 1:numel(rows)
+    row = rows(index);
+    record = template;
+    record.uid = row.uid;
+    record.study = row.study;
+    record.scanIndex = studyIndex(index);
+    record.seriesNumber = row.number;
+    record.name = sprintf('%s_%d', row.protocol, row.number);
+    record.protocolField = row.protocolField;
+    record.files = cellstr(string(row.files));
+    record.path = record.files{1};
+    record = classifySeries(record);
+    if ismember(record.kind, {'ignore','dwi_derived'})
+        continue;
+    end
+    record.fileCount = numel(record.files);
+    record.encoding = row.encoding;
+    record.unevenSlices = row.unevenSlices;
+    if row.unevenSlices
+        record.note = 'Unequal repetitions across fieldmap slice positions';
+    end
+    if ~isempty(row.acquisition)
+        record.acquisitionKey = row.acquisition;
+    end
+    if ~isempty(row.studyTime)
+        record.studyTime = row.studyTime;
+    end
+    if strcmp(record.kind, 't1')
+        record.prescanNormalized = hasPrescanNormalize(dicominfo(record.path), true);
+        if ~record.prescanNormalized && ~row.original
+            continue;
+        end
+    end
+    series(end + 1, 1) = record; %#ok<AGROW>
+end
+assert(~isempty(series), 'No recognized XY imaging protocols.');
+end
+
+
+function record = convertXYSeries(record, dcm2niix, workDir)
+%CONVERTXYSERIES Isolate unique SOPs even when source folders mix series.
+source = tempname;
+mkdir(source);
+cleanup = onCleanup(@() removeTemporaryDcmSource(source, false)); %#ok<NASGU>
+for index = 1:numel(record.files)
+    [ok, msg] = copyfile(record.files{index}, fullfile(source, sprintf('%06d.dcm', index)));
+    assert(ok, 'Cannot stage %s: %s', record.files{index}, msg);
+end
+destination = fullfile(workDir, record.uid);
+[record.convertedImage, record.convertedJson, record.convertedBvec, record.convertedBval] = ...
+    convertOneSeries(dcm2niix, source, destination);
+end
+
+
 function record = classifySeries(record)
 name = upper(record.name);
 
@@ -304,7 +439,18 @@ for key = reshape(logicalKeys, 1, [])
     indices = boldIndices(strcmp({series(boldIndices).logicalKey}, key));
     isRest = startsWith(key, 'rest_');
 
-    if isRest
+    if isfield(series, 'volumeCount')
+        indices = indices(isfinite([series(indices).volumeCount]));
+        if isempty(indices)
+            continue;
+        end
+        counts = [series(indices).volumeCount];
+        if isRest && any(counts == 180)
+            candidateIndices = indices(counts == 180);
+        else
+            candidateIndices = indices(counts == max(counts));
+        end
+    elseif isRest
         complete = [series(indices).fileCount] == 180;
         if any(complete)
             candidateIndices = indices(complete);
@@ -323,6 +469,13 @@ for key = reshape(logicalKeys, 1, [])
     chosen = chooseLatestSeries(series, candidateIndices, ...
         sprintf('%s %s', subjectPrefix, key));
     series(chosen).selected = true;
+    if isRest && isfield(series, 'volumeCount')
+        for longIndex = reshape(indices(counts > 180), 1, [])
+            warning('DICOM2BIDS:LongRest', '%s %s UID %s: %d volumes, selected=%d.', ...
+                subjectPrefix, key, series(longIndex).uid, series(longIndex).volumeCount, ...
+                longIndex == chosen);
+        end
+    end
 end
 end
 
@@ -334,6 +487,10 @@ if isempty(t1Indices)
 end
 
 normalized = t1Indices([series(t1Indices).prescanNormalized]);
+if isempty(normalized) && isfield(series, 'uid')
+    normalized = t1Indices;
+    warning('DICOM2BIDS:OriginalMPRAGE', '%s uses original MPRAGE (no NORM).', subjectPrefix);
+end
 assert(~isempty(normalized), ...
     '%s has T1 MPRAGE data but no Prescan Normalize reconstruction.', ...
     subjectPrefix);
@@ -352,6 +509,10 @@ if isempty(indices)
     return;
 end
 
+if isfield(series, 'encoding')
+    assert(isscalar(unique(string({series(indices).encoding}))), ...
+        'Incomparable DICOM encodings for %s %s.', subjectPrefix, kind);
+end
 maximumFiles = max([series(indices).fileCount]);
 longest = indices([series(indices).fileCount] == maximumFiles);
 chosen = chooseLatestSeries(series, longest, ...
@@ -397,6 +558,11 @@ for scanIndex = 1:numel(scanGroups)
     end
 
     taskMarked = [series(indices).taskMarkedFmap];
+    if isfield(series, 'encoding') && ~isscalar(unique(string({series(indices).encoding})))
+        warning('DICOM2BIDS:FieldmapEncoding', '%s omitted incomparable fieldmaps in study %s.', ...
+            subjectPrefix, scanGroups(scanIndex).relativePath);
+        continue;
+    end
     maximumFiles = max([series(indices).fileCount]);
     [regularPairs, regularComplete] = completeFieldmapPairs( ...
         series, indices(~taskMarked), scanIndex, maximumFiles, pairTemplate);
@@ -462,9 +628,16 @@ if isempty(indices)
 end
 
 completeIndices = indices([series(indices).fileCount] == requiredFileCount);
+if isfield(series, 'unevenSlices')
+    completeIndices = completeIndices(~[series(completeIndices).unevenSlices]);
+end
 apIndices = completeIndices(strcmp({series(completeIndices).direction}, 'AP'));
 paIndices = completeIndices(strcmp({series(completeIndices).direction}, 'PA'));
 if isempty(apIndices) || numel(apIndices) ~= numel(paIndices)
+    return;
+end
+if isfield(series, 'uid') && (numel(unique([series(apIndices).seriesNumber])) < numel(apIndices) || ...
+        numel(unique([series(paIndices).seriesNumber])) < numel(paIndices))
     return;
 end
 
@@ -492,6 +665,28 @@ if isscalar(indices)
     return;
 end
 
+if isfield(series, 'studyTime')
+    % Use scan time before study time; series numbers only order one study.
+    times = [series(indices).acquisitionKey];
+    if all(isfinite(times))
+        indices = indices(times == max(times));
+    end
+    if numel(unique([series(indices).scanIndex])) > 1
+        times = [series(indices).studyTime];
+        assert(all(isfinite(times)), 'Missing study time for %s.', description);
+        indices = indices(times == max(times));
+        assert(isscalar(unique([series(indices).scanIndex])), ...
+            'Cannot order different studies for %s.', description);
+    end
+    times = [series(indices).acquisitionKey];
+    if all(isfinite(times))
+        indices = indices(times == max(times));
+    end
+    numbers = [series(indices).seriesNumber];
+    chosen = indices(numbers == max(numbers));
+    assert(isscalar(chosen), 'Cannot determine the latest series for %s.', description);
+    return;
+end
 sortMatrix = [[series(indices).acquisitionKey]', ...
     [series(indices).seriesNumber]'];
 [sortedValues, order] = sortrows(sortMatrix, [1, 2]);
@@ -562,6 +757,10 @@ for boldIndex = reshape(boldIndices, 1, [])
     precedingNumbers = pairSeriesNumbers( ...
         pairSeriesNumbers < series(boldIndex).seriesNumber);
 
+    if isfield(series, 'uid') && (isempty(preceding) || ...
+            nnz(precedingNumbers == max(precedingNumbers)) ~= 1)
+        continue;
+    end
     assert(~isempty(preceding), ...
         ['%s BOLD series %s (SeriesNumber %g) has no preceding complete ', ...
          'AP/PA fieldmap pair in the same scan.'], ...
@@ -698,7 +897,7 @@ end
 end
 
 
-function tf = hasPrescanNormalize(header)
+function tf = hasPrescanNormalize(header, requireExplicitAlgorithm)
 imageTypeText = '';
 if isfield(header, 'ImageType')
     imageTypeText = upper(valueToText(header.ImageType));
@@ -720,6 +919,10 @@ for index = 1:numel(fieldNames)
     end
 end
 privateText = upper(privateText);
+if nargin == 2 && requireExplicitAlgorithm
+    tf = ~isempty(regexp(privateText, 'NORMALIZEALGO\s*[:=]\s*PRESCAN(?![A-Z0-9])', 'once'));
+    return;
+end
 tf = contains(privateText, 'NORMALIZEALGO') && ...
     contains(privateText, 'PRESCAN');
 end
@@ -950,13 +1153,16 @@ assert(success, 'Failed to copy %s to %s: %s', source, destination, message);
 end
 
 
-function writeEvents(psychDir, bidsSubjectDir, subjectPrefix, keptTasks)
+function sources = writeEvents(psychDir, bidsSubjectDir, subjectPrefix, keptTasks)
 %WRITEEVENTS Convert supported PsychoPy CSV files to BIDS events.
 %
 % keptTasks lists the task BOLD acquisitions retained for one participant.
 % Event onsets are expressed in seconds relative to the recorded MRI trigger.
 
 keptTasks = unique(lower(string(keptTasks)), 'stable');
+sources = table(keptTasks(:), strings(numel(keptTasks), 1), false(numel(keptTasks), 1), ...
+    'VariableNames', {'task','source','written'});
+sources.reason = strings(height(sources), 1);
 supportedTasks = ["sst", "nback", "switch"];
 assert(all(ismember(keptTasks, supportedTasks)), ...
     'Unsupported event task requested for %s: %s', ...
@@ -966,6 +1172,7 @@ if isempty(keptTasks)
     return;
 end
 if ~isfolder(psychDir)
+    sources.reason(:) = "Missing PSYCH directory";
     warning('%s has task BOLD data but no PSYCH folder.', subjectPrefix);
     return;
 end
@@ -978,6 +1185,7 @@ for task = reshape(keptTasks, 1, [])
             classifyPsychTask(csvFiles(index).name), task);
     end
     if ~any(matches)
+        sources.reason(sources.task == task) = "No matching CSV";
         warning('%s has no event CSV file for task %s.', subjectPrefix, task);
         continue;
     end
@@ -987,12 +1195,15 @@ for task = reshape(keptTasks, 1, [])
         csvFile = chooseEventCsv( ...
             csvFiles(matches), subjectPrefix, task);
         csvPath = fullfile(csvFile.folder, csvFile.name);
+        sources.source(sources.task == task) = string(csvPath);
         events = buildEventsTable(csvPath, task);
         events = prepareEventsForBids(events, csvPath);
         outputPath = fullfile(bidsSubjectDir, 'func', ...
             sprintf('%s_task-%s_events.tsv', subjectPrefix, task));
         writetable(events, outputPath, 'FileType', 'text', 'Delimiter', '\t');
+        sources.written(sources.task == task) = true;
     catch exception
+        sources.reason(sources.task == task) = string(exception.message);
         if isempty(csvPath)
             sourceDescription = strjoin({csvFiles(matches).name}, ' | ');
         else

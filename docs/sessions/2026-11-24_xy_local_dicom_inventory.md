@@ -35,3 +35,11 @@ uv run --no-sync --python 3.12 --with pydicom python `
 ### 目录更名及规则确认
 
 复核本地 134 个采集目录，现均符合常规命名。173 按普通记录处理，195 和 197 的不同日期各自独立。静息优先 180 帧，逐项报告超过 180 帧的候选。跨 Study 的等量候选可利用 Study 目录中的检查日期时间决胜。功能场图同极性时沿用 THU 警告并保留关联，缺少合格场图时继续处理 BOLD 和其他可用数据。THU 的 T1w 取 Prescan Normalize 重建。BOLD 与 CSV 继续独立取最全、并列最新。此次仅更新方案，前述原目录名和工作簿为更名前的审计快照。
+
+### XY 入口实现与定向验证
+
+新增 MATLAB 入口 `dicom2bids_XY` 和 Python DICOM 头部索引，使用项目 `.venv` 的 pydicom。影像命名、事件转换和场图元数据与 THU 共用实现。按用户确认，T1w 优先 NORM，缺少时选原始 MPRAGE。目录名示例为 `sub-XY202508160283`。既有审计支持 134/134 个采集记录各至少有一对同次普通与 NORM 重建。
+
+本机 MATLAB R2025a、dcm2niix v1.0.20220720、pydicom 3.0.2。工作区基线为 `3a8b645` 加本次实现。对 E 盘原始 283 号在仓库临时目录执行单记录转换，核对选择表、NIfTI 维度、同 Study 前置场图双向关联和梯度文件。三段静息各 180 帧，SST、switch、nback 分别为 335、209、219 帧。nback CSV 缺少反应时列，遵从 THU 字段规则，写出影像并报告事件失败。160 号做头部检查。对 283 号原始 T1 与三帧静息组成的小样本，分别验证无 NORM 回退、去重及缺少场图。未生成全批正式 BIDS。
+
+合成回归命令为 `uv run --locked python tests/test_xy_dicom2bids.py "D:\software\MRIcroGL_windows\MRIcroGL\Resources\dcm2niix.exe"`，调用真实 MATLAB 和 dcm2niix，覆盖二维切片组成的 BOLD、180/181 帧选择、最长后取最新、两个日期的同编号记录及两类 T1 选择。

@@ -242,6 +242,26 @@ different conversion environment after updating the project-specific paths.
 
 The conversion does not use the inventory CSV as input.
 
+### Xiangya DICOM to BIDS
+
+Prepare the repository environment with `uv sync --locked`. The XY entry
+requires MATLAB with DICOM/NIfTI support, the repository Python environment
+and dcm2niix. In MATLAB, from the repository root:
+
+```matlab
+addpath(fullfile(pwd, 'scripts', 'neuroimaging'));
+dicom2bids_XY("XY_20250816_283_THY")
+```
+
+The default raw, private work and BIDS directories are sibling directories
+named `raw`, `conversion_work` and `BIDS` under
+`E:\brain-project\neuro-data\xiangya`. The example produces
+`BIDS/sub-XY202508160283/`. Pass a string array of raw directory names or
+`"all"` for a batch. To set all paths explicitly use
+`dicom2bids_XY(records, rawFolder, workFolder, bidsFolder, dcm2niix)`.
+Existing subject outputs are protected. See the
+[XY selection rules and verification](docs/xy_dicom_conversion_audit.md).
+
 ## PsychoPy-only BIDS event replacement
 
 `psychopy2bids_checked.m` builds a standalone BIDS events-only dataset for

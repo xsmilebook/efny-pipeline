@@ -46,24 +46,24 @@
 
 ## 2026-11-24 湘雅 DICOM 转 BIDS 方案
 
-参考 [THU 当前入口](scripts/neuroimaging/dicom2bids_checked.m) 和 [湘雅原始数据审计](docs/xy_dicom_conversion_audit.md)。以一个湘雅原始采集目录为处理单位。目录内各 Study 的同类序列共同参与筛选，选中序列保留自己的 Study 来源。重扫优先保留数据最多的一次，同量时取最新。当前仅记录方案。
+参考 [THU 当前入口](scripts/neuroimaging/dicom2bids_checked.m) 和 [湘雅原始数据审计](docs/xy_dicom_conversion_audit.md)。以一个湘雅原始采集目录为处理单位。目录内各 Study 的同类序列共同参与筛选，选中序列保留自己的 Study 来源。重扫优先保留数据最多的一次，同量时取最新。实现入口为 `scripts/neuroimaging/dicom2bids_XY.m`。
 
 ### 输入和影像选择
 
-1. [ ] 以本地 E:\brain-project\neuro-data\xiangya\raw 为输入。使用清单列出源目录和 BIDS 标签，按当前 134 个目录统一采用的 XY_日期_编号_缩写 格式解析。日期和编号共同标识记录，195 和 197 在不同日期出现时分别生成独立记录。适配 MRIdata、MRI_data、DICOM、多层包装和数字序列目录。由入口明确指定 NIfTI 工作目录和 BIDS 输出。源目录映射到相同目标标签时报告冲突。
-2. [ ] 递归读 DICOM 头，按 StudyInstanceUID 记录检查来源，按 SeriesInstanceUID 拆分序列，按 SOPInstanceUID 统计唯一影像实例。兼容一个目录混装多个序列、一个序列分散在多个目录。按 SeriesDescription 匹配已知协议。该字段缺失且 ProtocolName 明确匹配时记录来源。SeriesNumber 用于同 Study 内排序。定位像、扫描仪衍生扩散图、结构化报告和生理日志不进入本次影像 BIDS。
-3. [ ] 在同一输入目录内，T1w、T2w、各静息 run、SST、nback、switch 按类型分别筛选。T1w 沿用 THU 的 Prescan Normalize 选择，只有已识别为 NORM 的 MPRAGE 进入排序。识别依据为 ImageType 中的 NORM 标志或可确认 Prescan Normalize 的 Siemens 私有头信息。先取可比较的唯一文件数最多者，再取 DICOM 采集日期时间最新者。同一 Study 内采集时间相同且序号可明确排序时，可按 THU 用序号决胜。跨 Study 候选的序列时间缺失或并列时，按各自 Study 文件夹中的检查日期时间决胜，如 283 号的 20250816_092858 和 20250816_110356。仅采用能够对应该 Study 的时间字段。未编码明确时间的导出目录使用 DICOM StudyDate、StudyTime。时间来源冲突或最终仍并列时列为待复核。
-4. [ ] 静息按 rest1、rest2、rest3 各自选择。优先选择 180 帧，有多个 180 帧候选就在其中取最新。每个超过 180 帧的静息候选都报告采集记录、run、Series UID、实际帧数及是否入选。帧数按 BOLD 体积计算。如果没有 180，按本次确认的顺序取数据最多者，再取最新。SST、nback 和 switch 直接比较同类候选的文件数和时间。任务态不增加协议卷数门槛或额外卷数验收。174 号的 153 卷 SST 若为唯一候选，仍按流程转换。148、174、183、202 缺失的任务或扩散类型按实际情况记录。
+1. [x] 以本地 E:\brain-project\neuro-data\xiangya\raw 为输入。使用清单列出源目录和 BIDS 标签，按当前 134 个目录统一采用的 XY_日期_编号_缩写 格式解析。日期和编号共同标识记录，195 和 197 在不同日期出现时分别生成独立记录。适配 MRIdata、MRI_data、DICOM、多层包装和数字序列目录。由入口明确指定 NIfTI 工作目录和 BIDS 输出。源目录映射到相同目标标签时报告冲突。
+2. [x] 递归读 DICOM 头，按 StudyInstanceUID 记录检查来源，按 SeriesInstanceUID 拆分序列，按 SOPInstanceUID 统计唯一影像实例。兼容一个目录混装多个序列、一个序列分散在多个目录。按 SeriesDescription 匹配已知协议。该字段缺失且 ProtocolName 明确匹配时记录来源。SeriesNumber 用于同 Study 内排序。定位像、扫描仪衍生扩散图、结构化报告和生理日志不进入本次影像 BIDS。
+3. [x] 在同一输入目录内，T1w、T2w、各静息 run、SST、nback、switch 按类型分别筛选。T1w 优先在 NORM MPRAGE 中排序；缺少 NORM 时，在标记为 ORIGINAL 的原始 MPRAGE 中排序。识别依据为 ImageType 中的 NORM 标志或可确认 Prescan Normalize 的 Siemens 私有头信息。先取可比较的唯一文件数最多者，再取 DICOM 采集日期时间最新者。同一 Study 内采集时间相同且序号可明确排序时，可按 THU 用序号决胜。跨 Study 候选的序列时间缺失或并列时，按各自 Study 文件夹中的检查日期时间决胜，如 283 号的 20250816_092858 和 20250816_110356。仅采用能够对应该 Study 的时间字段。未编码明确时间的导出目录使用 DICOM StudyDate、StudyTime。时间来源冲突或最终仍并列时列为待复核。
+4. [x] 静息按 rest1、rest2、rest3 各自选择。优先选择 180 帧，有多个 180 帧候选就在其中取最新。每个超过 180 帧的静息候选都报告采集记录、run、Series UID、实际帧数及是否入选。帧数按 BOLD 体积计算。如果没有 180，按本次确认的顺序取数据最多者，再取最新。SST、nback 和 switch 比较同类候选实际转换的体积数和采集时间。任务态不增加协议卷数门槛或额外卷数验收。174 号的 153 卷 SST 若为唯一候选，仍按流程转换。148、174、183、202 缺失的任务或扩散类型按实际情况记录。
 
 ### 功能场图、扩散和行为事件
 
-5. [ ] 沿用 THU 的功能场图逻辑。以选中 BOLD 的来源 Study 为配对范围。沿用 THU 以该 Study 中场图的最大文件数筛候选，分别在普通组和 _TASK 组内要求 AP、PA 数量平衡，再将两个方向按 SeriesNumber 排序配对。配对两侧均须早于该 BOLD。多个符合条件的配对中选结束序号最近的一对，同一配对可关联多个 BOLD。写 B0FieldIdentifier、IntendedFor 和 B0FieldSource。沿用 THU 的维度和共有元数据检查。完整配对通过其余检查但同极性时，按 THU 警告并保留关联。缺片、不成对、转换失败或无法确定唯一合格配对时，记录相关 BOLD 的场图缺失，继续转换 BOLD 及其他可用数据。该 BOLD 不写 B0FieldSource，场图的 IntendedFor 只列实际获得关联的 BOLD。
-6. [ ] 扩散沿用 THU。主 DWI 先按唯一实例数、再按时间选择。只在所选主 DWI 的同一来源 Study 内挑反向 b=0，随后沿用 THU 的关联、梯度文件存在性检查及报错逻辑。两个序列都未采集时跳过扩散。有反向 b=0 而无主 DWI，或所选主 DWI 的同 Study 缺少反向 b=0 时按 THU 报错。扩散不加湘雅专用检查。
-7. [ ] 按 THU 的任务名识别规则，在当前记录的 PSYCH 中查找 CSV。影像和 CSV 各自先比完整性、同量时再比时间。CSV 完整性按 THU 的 readtable 数据行数，时间取文件名中的日期时间。沿用 THU 的触发零点、事件字段和 trial 类型。无 CSV、并列无法决胜、或字段解析失败时，影像可保留并报告该任务未生成事件。保存各自选中的来源用于追溯。113 号的两段完整 nback 和两份完整 CSV 按本规则分别选择。
+5. [x] 沿用 THU 的功能场图逻辑。以选中 BOLD 的来源 Study 为配对范围。沿用 THU 以该 Study 中场图的最大文件数筛候选，分别在普通组和 _TASK 组内要求 AP、PA 数量平衡，再将两个方向按 SeriesNumber 排序配对。配对两侧均须早于该 BOLD。多个符合条件的配对中选结束序号最近的一对，同一配对可关联多个 BOLD。写 B0FieldIdentifier、IntendedFor 和 B0FieldSource。沿用 THU 的维度和共有元数据检查。完整配对通过其余检查但同极性时，按 THU 警告并保留关联。缺片、不成对、转换失败或无法确定唯一合格配对时，记录相关 BOLD 的场图缺失，继续转换 BOLD 及其他可用数据。该 BOLD 不写 B0FieldSource，场图的 IntendedFor 只列实际获得关联的 BOLD。
+6. [x] 扩散沿用 THU。主 DWI 先按唯一实例数、再按时间选择。只在所选主 DWI 的同一来源 Study 内挑反向 b=0，随后沿用 THU 的关联、梯度文件存在性检查及报错逻辑。两个序列都未采集时跳过扩散。有反向 b=0 而无主 DWI，或所选主 DWI 的同 Study 缺少反向 b=0 时按 THU 报错。扩散不加湘雅专用检查。
+7. [x] 按 THU 的任务名识别规则，在当前记录的 PSYCH 中查找 CSV。影像和 CSV 各自先比完整性、同量时再比时间。CSV 完整性按 THU 的 readtable 数据行数，时间取文件名中的日期时间。沿用 THU 的触发零点、事件字段和 trial 类型。无 CSV、并列无法决胜、或字段解析失败时，影像可保留并报告该任务未生成事件。保存各自选中的来源用于追溯。113 号的两段完整 nback 和两份完整 CSV 按本规则分别选择。
 
 ### 转换、输出和验收
 
-8. [ ] 将已选中 Series UID 的唯一实例分别送入 dcm2niix，用 UID 或独立转换目录隔离，防止相同 SeriesNumber 覆盖。输出沿用 THU 的 T1w、T2w、rest run、任务 BOLD、events.tsv、功能场图、主 DWI、梯度和扩散反向 b=0 的命名。核对目标冲突和影像／JSON 成对，保留源 Study/Series、选中依据和转换异常。复用 THU 的 Windows 短路径处理。采集单位及正式写出路径由清单和入口参数确定。
+8. [x] 将已选中 Series UID 的唯一实例分别送入 dcm2niix，用 UID 或独立转换目录隔离，防止相同 SeriesNumber 覆盖。输出沿用 THU 的 T1w、T2w、rest run、任务 BOLD、events.tsv、功能场图、主 DWI、梯度和扩散反向 b=0 的命名。核对目标冲突和影像／JSON 成对，保留源 Study/Series、选中依据和转换异常。使用短路径暂存该 UID 的唯一实例。采集单位及正式写出路径由清单和入口参数确定。
 9. [ ] 定向验收 283、195、197、115、172、174、113、160、202。覆盖双 Study 时间排序与配对、同编号跨日期独立记录、静息超长候选报告、短扫描重启、跨 Study 等长重扫、短任务保留、重复 CSV、场图缺片和模态未采集。核对选中 UID、目标结构及关联，再决定试批范围。
 
 ### 待定或无法自动处理的情况
@@ -72,4 +72,4 @@
 | --- | --- |
 | 160 号静息场图缺片 | 一张切片是一个二维层面，64 层组成一卷三维图像。PA 的三卷分别有 64、6、24 层，AP 分别有 8、64、64 层。此前提取的是有全套 64 层的完整卷，PA 1 卷、AP 2 卷。这些恢复图的相位编码均为 j-，保留为审计证据，正式流程按整对规则处理。 |
 | 实例数不可比或时间、序号仍无法决胜 | 普通切片、mosaic 和多帧表示的实例数含义不同。遇到混合编码时列出候选和格式。对 BOLD 取实际体积数比较。只有在序列时间及所属 Study 的日期时间均不能区分候选时才报告时间并列。 |
-| 有 T1 但缺少可确认的 NORM | 沿用 THU 报错。当前 134 个目录均已检出普通与 NORM 同次重建。 |
+| 有 T1 但缺少可确认的 NORM | 使用原始 MPRAGE T1w，记录所选 UID。既有审计在 134 个目录中均检出普通与 NORM 同次重建。 |

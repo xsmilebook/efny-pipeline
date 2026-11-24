@@ -1,0 +1,101 @@
+"""Run the XY entry point on small synthetic slice-based DICOM rescans."""
+
+import argparse
+import csv
+import json
+import shutil
+import subprocess
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+import nibabel as nib
+from pydicom.dataset import FileDataset, FileMetaDataset
+from pydicom.uid import ExplicitVRLittleEndian, MRImageStorage, generate_uid
+
+
+def write_series(folder, study, number, protocol, volumes, time, normalized=False, private_tag=None):
+    """Create two spatial slices per volume in a directory shared by all UIDs."""
+    uid = generate_uid()
+    meta = FileMetaDataset()
+    meta.MediaStorageSOPClassUID = MRImageStorage
+    meta.TransferSyntaxUID = ExplicitVRLittleEndian
+    ds = FileDataset(None, {}, file_meta=meta, preamble=bytes(128))
+    ds.SOPClassUID = MRImageStorage
+    ds.StudyInstanceUID, ds.SeriesInstanceUID = study, uid
+    ds.SeriesNumber, ds.Modality, ds.SeriesDescription = number, "MR", protocol
+    ds.ImageType = ["ORIGINAL", "PRIMARY", "M"] + (["NORM"] if normalized else [])
+    if private_tag:
+        ds.add_new((0x0029, 0x0010), "LO", "SIEMENS CSA HEADER")
+        ds.add_new((0x0029, 0x1010), "OB", private_tag)
+    ds.PatientName, ds.PatientID = "Synthetic", "1"
+    ds.StudyDate = ds.AcquisitionDate = "20250101"
+    ds.StudyTime, ds.AcquisitionTime = "090000", time
+    ds.Rows = ds.Columns = 8
+    ds.PixelSpacing = [2, 2]
+    ds.SliceThickness = 2
+    ds.ImageOrientationPatient = [1, 0, 0, 0, 1, 0]
+    ds.RepetitionTime = 2000
+    ds.EchoTime = 30
+    ds.BitsAllocated = ds.BitsStored = 16
+    ds.HighBit, ds.PixelRepresentation, ds.SamplesPerPixel = 15, 0, 1
+    ds.PhotometricInterpretation = "MONOCHROME2"
+    for i in range(2 * volumes):
+        instance = generate_uid()
+        meta.MediaStorageSOPInstanceUID = ds.SOPInstanceUID = instance
+        ds.InstanceNumber = i + 1
+        ds.AcquisitionNumber = ds.TemporalPositionIdentifier = i // 2 + 1
+        ds.ImagePositionPatient = [0, 0, 2 * (i % 2)]
+        ds.PixelData = (i + 1).to_bytes(2, "little") * 64
+        ds.save_as(folder / f"{instance}.dcm", enforce_file_format=True)
+    return uid
+
+
+def check_conversion(converter):
+    """Verify actual volume ranking, UID deduplication, and dated T1 outputs."""
+    scripts = Path(__file__).resolve().parents[1] / "scripts" / "neuroimaging"
+    with TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        raw, work, bids = (root / name for name in ("raw", "work", "BIDS"))
+        first = raw / "XY_20250101_007_TEST" / "DICOM"
+        second = raw / "XY_20250102_007_TEST" / "MRIdata"
+        first.mkdir(parents=True)
+        second.mkdir(parents=True)
+        study = generate_uid()
+        t1 = "t1_mprage_sag"
+        norm = write_series(first, study, 2, t1, 1, "091000", normalized=True)
+        private_norm = write_series(first, study, 1, t1, 1, "090000", private_tag=b"NormalizeAlgo:PreScan")
+        plain = write_series(first, study, 3, t1, 1, "093000", private_tag=b"NormalizeAlgo:None PreScan")
+        original = write_series(second, generate_uid(), 2, t1, 1, "091000")
+        sample = next(second.glob("*.dcm"))
+        shutil.copyfile(sample, second / "duplicate.dcm")
+        rest = "sms4_bold_rest"
+        exact = write_series(first, study, 4, rest + "1", 180, "092000")
+        long = write_series(first, study, 5, rest + "1", 181, "093000")
+        write_series(first, study, 6, rest + "2", 2, "095000")
+        latest = write_series(first, study, 7, rest + "2", 3, "094000")
+        write_series(first, study, 8, rest + "2", 3, "093000")
+
+        args = ", ".join("'" + str(p).replace("'", "''") + "'" for p in (raw, work, bids, converter))
+        subprocess.run(["matlab", "-batch", f"addpath('{scripts.as_posix()}'); dicom2bids_XY('all', {args})"],
+                       check=True)
+        for date, expected in [("20250101", norm), ("20250102", original)]:
+            label = f"sub-XY{date}0007"
+            with (work / label / "series.tsv").open(encoding="utf-8-sig", newline="") as stream:
+                rows = {r["uid"]: r for r in csv.DictReader(stream, delimiter="\t")}
+            assert rows[expected]["selected"] == "1" and rows[expected]["fileCount"] == "2"
+            assert nib.load(bids / label / "anat" / f"{label}_T1w.nii.gz").shape == (8, 8, 2)
+            if date == "20250101":
+                assert rows[private_norm]["prescanNormalized"] == "1"
+                assert rows[plain]["prescanNormalized"] == "0"
+                assert rows[long]["over180"] == "1" and rows[long]["selected"] == "0"
+                assert rows[exact]["selected"] == rows[latest]["selected"] == "1"
+                for run, volumes in [(1, 180), (2, 3)]:
+                    stem = bids / label / "func" / f"{label}_task-rest_run-{run}_bold"
+                    assert nib.load(str(stem) + ".nii.gz").shape[-1] == volumes
+                    assert "B0FieldSource" not in json.loads(stem.with_suffix(".json").read_text())
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("dcm2niix", type=Path)
+    check_conversion(parser.parse_args().dcm2niix.resolve())
