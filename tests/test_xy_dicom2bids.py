@@ -5,10 +5,12 @@ import csv
 import json
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
 import nibabel as nib
+from pydicom import dcmread
 from pydicom.dataset import FileDataset, FileMetaDataset
 from pydicom.uid import ExplicitVRLittleEndian, MRImageStorage, generate_uid
 
@@ -68,6 +70,19 @@ def check_conversion(converter):
         original = write_series(second, generate_uid(), 2, t1, 1, "091000")
         sample = next(second.glob("*.dcm"))
         shutil.copyfile(sample, second / "duplicate.dcm")
+        (second / "50927712").write_bytes(bytes(256))
+        # Probe the inventory independently of dcm2niix's mosaic unpacking.
+        probe = root / "probe" / "DICOM"
+        probe.mkdir(parents=True)
+        for instance in (122, 126):
+            image = dcmread(sample)
+            image.ImageType.append("MOSAIC")
+            image.InstanceNumber = instance
+            image.file_meta.MediaStorageSOPInstanceUID = image.SOPInstanceUID = generate_uid()
+            image.save_as(probe / str(instance), enforce_file_format=True)
+        report = root / "probe.json"
+        subprocess.run([sys.executable, scripts / "xy_dicom_inventory.py", probe.parent, report], check=True)
+        assert json.loads(report.read_text())["series"][0]["instanceGaps"] == "123-125"
         rest = "sms4_bold_rest"
         exact = write_series(first, study, 4, rest + "1", 180, "092000")
         long = write_series(first, study, 5, rest + "1", 181, "093000")
@@ -101,6 +116,10 @@ def check_conversion(converter):
             with (work / label / "series.tsv").open(encoding="utf-8-sig", newline="") as stream:
                 rows = {r["uid"]: r for r in csv.DictReader(stream, delimiter="\t")}
             assert rows[expected]["selected"] == "1" and rows[expected]["fileCount"] == "2"
+            if date == "20250102":
+                with (work / label / "unidentified_dicom.tsv").open(encoding="utf-8-sig") as stream:
+                    unknown, = csv.DictReader(stream, delimiter="\t")
+                assert Path(unknown["sourceRelativePath"]) == Path("MRIdata/50927712")
             assert nib.load(bids / label / "anat" / f"{label}_T1w.nii.gz").shape == (8, 8, 2)
             if date == "20250101":
                 event_path = bids / label / "func" / f"{label}_task-nback_events.tsv"

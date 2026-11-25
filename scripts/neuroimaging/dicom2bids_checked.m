@@ -51,6 +51,14 @@ if isXY
         end
     end
     [series, fmapPairs] = selectSeries(series, scanGroups, subjectPrefix);
+    for index = reshape(find([series.selected]), 1, [])
+        record = series(index);
+        if ~isempty(record.instanceGaps) && ismember(record.kind, {'dwi_main','bold'})
+            warning('DICOM2BIDS:MosaicInstanceGap', ...
+                '%s selected %s (UID %s) missing interior InstanceNumber(s): %s', ...
+                subjectPrefix, record.name, record.uid, record.instanceGaps);
+        end
+    end
     series = assignBidsDestinations(series, subjectPrefix);
     validateUniqueDestinations(series);
 end
@@ -321,6 +329,7 @@ template.files = {};
 template.volumeCount = NaN;
 template.note = '';
 template.unevenSlices = false;
+template.instanceGaps = '';
 series = repmat(template, 0, 1);
 for index = 1:numel(rows)
     row = rows(index);
@@ -339,6 +348,7 @@ for index = 1:numel(rows)
     end
     record.fileCount = numel(record.files);
     record.encoding = row.encoding;
+    record.instanceGaps = row.instanceGaps;
     record.unevenSlices = row.unevenSlices;
     if row.unevenSlices
         record.note = 'Unequal repetitions across fieldmap slice positions';

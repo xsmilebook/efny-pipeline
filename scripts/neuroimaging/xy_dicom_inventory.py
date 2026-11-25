@@ -15,7 +15,7 @@ from pydicom.uid import EnhancedMRImageStorage, MRImageStorage
 TAGS = (
     "SOPClassUID SOPInstanceUID StudyInstanceUID SeriesInstanceUID SeriesNumber "
     "SeriesDescription ProtocolName ImageType AcquisitionDate AcquisitionTime "
-    "AcquisitionDateTime SeriesDate SeriesTime StudyDate StudyTime NumberOfFrames ImagePositionPatient"
+    "AcquisitionDateTime SeriesDate SeriesTime StudyDate StudyTime NumberOfFrames ImagePositionPatient InstanceNumber"
 ).split()
 
 
@@ -35,6 +35,8 @@ def inventory(root):
     owners = {}
     study_times = {}
     slice_repetitions = {}
+    mosaic_numbers = {}
+    unidentified_files = []
     psych_dirs = []
     for path in sorted(root.rglob("*")):
         relative = path.relative_to(root)
@@ -54,7 +56,11 @@ def inventory(root):
                 raise
             # Extensionless scanner exports may omit the Part 10 preamble.
             ds = dcmread(path, specific_tags=TAGS, stop_before_pixels=True, force=True)
-        if ds.get("SOPClassUID") not in {MRImageStorage, EnhancedMRImageStorage}:
+        sop_class = ds.get("SOPClassUID")
+        if not sop_class and (path.name.isdecimal() or path.suffix.lower() in {".dcm", ".ima"}):
+            # A damaged numeric export can look like an empty dataset under force=True.
+            unidentified_files.append(str(relative))
+        if sop_class not in {MRImageStorage, EnhancedMRImageStorage}:
             continue
         uid = str(ds.SeriesInstanceUID)
         study = str(ds.StudyInstanceUID)
@@ -96,6 +102,8 @@ def inventory(root):
         if acq_time is not None and (item["acquisition"] is None or acq_time < item["acquisition"]):
             item["acquisition"] = acq_time
         item["files"].append(str(path))
+        if encoding == "mosaic" and ds.get("InstanceNumber") is not None:
+            mosaic_numbers.setdefault(uid, []).append(int(ds.InstanceNumber))
         if encoding == "single" and re.match(r"EP2D_.*SE_2MM", protocol, re.I):
             position = ds.get("ImagePositionPatient")
             if position is not None:
@@ -105,9 +113,18 @@ def inventory(root):
         item["studyTime"] = next(iter(study_times.get(item["study"], ())), None)
         counts = slice_repetitions.get(item["uid"], {})
         item["unevenSlices"] = len(set(counts.values())) > 1
+        numbers = mosaic_numbers.get(item["uid"], [])
+        item["instanceGaps"] = ""
+        if numbers and len(numbers) == len(item["files"]):
+            ordered = sorted(set(numbers))
+            item["instanceGaps"] = ", ".join(
+                str(a + 1) if b == a + 2 else f"{a + 1}-{b - 1}"
+                for a, b in zip(ordered, ordered[1:]) if b > a + 1
+            )
     if len(psych_dirs) > 1:
         raise ValueError(f"Multiple PSYCH directories in {root}")
-    return dict(series=list(series.values()), psych=next(iter(psych_dirs), ""))
+    return dict(series=list(series.values()), psych=next(iter(psych_dirs), ""),
+                unidentifiedFiles=unidentified_files)
 
 
 if __name__ == "__main__":

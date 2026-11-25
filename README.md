@@ -266,8 +266,26 @@ limits concurrency to its size.
 For XY, a missing participant RT column produces `n/a` in `response_time`
 for every retained trial. The private `events_sources.tsv` flags an absent
 column. The scanner-trigger RT is still required to calculate event onsets.
+Numeric MRI exports without an identifiable SOP Class UID are listed in
+`unidentified_dicom.tsv` in the private subject provenance. The series table
+records interior mosaic instance-number gaps. Gaps in retained BOLD and main DWI
+series raise a warning.
 Existing subject outputs are protected. See the
 [XY selection rules and verification](docs/xy_dicom_conversion_audit.md).
+
+To review an existing XY conversion, run the following from the repository
+root with a new output filename. The command reads the BIDS images, provenance
+tables and original DICOM headers. It produces one row per affected record,
+with separate columns for each rest run, task and DWI.
+
+```powershell
+uv run --locked python scripts/neuroimaging/audit_xy_fieldmap_pairs.py E:\brain-project\neuro-data\xiangya E:\brain-project\neuro-data\xiangya\xy_fieldmap_review.tsv
+```
+
+The review compares signed phase-encoding directions in patient coordinates,
+reports within-pair grid displacement above 0.1 mm for inspection, and
+lists same-study alternatives for missing or non-opposing pairs. Candidate
+substitutions require a decision about rescan selection or fieldmap timing.
 
 ## PsychoPy-only BIDS event replacement
 

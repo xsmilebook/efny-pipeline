@@ -101,11 +101,21 @@ cmd = sprintf('"%s" "%s" "%s" "%s"', python, fullfile(toolDir, 'xy_dicom_invento
 assert(code == 0, 'DICOM inventory failed for %s: %s', subject, msg);
 inventory = jsondecode(fileread(indexPath));
 inventory.subjectPrefix = char(subject);
+unidentified = string(inventory.unidentifiedFiles(:));
+if ~isempty(unidentified)
+    warning('DICOM2BIDS:UnidentifiedSource', ...
+        '%s has %d candidate files without a readable SOP Class UID:\n%s', ...
+        subject, numel(unidentified), strjoin(unidentified, newline));
+end
 dicom2bids_checked(record, char(converter), work, staging, char(rawRoot), inventory);
 
 provenance = fullfile(work, 'audit');
 mkdir(provenance);
 copyfile(fullfile(work, subject, '*.tsv'), provenance);
+if ~isempty(unidentified)
+    writetable(table(unidentified, 'VariableNames', {'sourceRelativePath'}), ...
+        fullfile(provenance, 'unidentified_dicom.tsv'), 'FileType', 'text', 'Delimiter', '\t');
+end
 description = fullfile(bidsRoot, 'dataset_description.json');
 if ~isfile(description)
     draft = fullfile(staging, 'dataset_description.json');
