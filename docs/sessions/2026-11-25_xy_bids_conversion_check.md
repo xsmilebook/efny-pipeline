@@ -53,3 +53,13 @@
 116 号 SST 有 160 个可读 mosaic 实例，序号覆盖 1–161，缺第 41 卷。第 40 和 42 卷的 DICOM 采集时间分别为 16:26:59.745 和 16:27:03.745，相隔 4 秒，正常 TR 为 2 秒。按连续 160 卷建模会把缺口之后的影像时间提前 2 秒。已在宽表下方列明，正式影像和 events 均保留原样。另查 174 号 SST，源实例从 1 到 153 连续，对其采集结束原因没有进一步证据。
 
 逐条检查全部 967 条 mosaic 候选（含未入选重扫），每个 Series UID 找到的实例数都与转换清单一致。有内部缺号的仅上述 2 条，均已入选，未发现重复实例号。内部连续性检查不能判定扫描开始前或结束后原本还计划采集多少卷。正式入口的四记录 MATLAB 并行回归测试通过，覆盖缺号和不可读文件的索引，以及保留行为时间缺失的事件行。
+
+## 集群副本验收
+
+2026-11-25 20:09 在 Windows 使用 rclone v1.70.3 只读核对正式 BIDS 与集群副本。仓库版本为 `e0a0164`，验收前工作区干净。源目录为 `E:\brain-project\neuro-data\xiangya\BIDS`，集群目录为 `/ibmgpfs/cuizaixu_lab/Public_Data/EFNY/XY/BIDS`。通过只读 SFTP 连接 `hpc:` 核对相对路径及逐文件字节数。
+
+```powershell
+& 'D:\Program Files\rclone\rclone.exe' check 'E:\brain-project\neuro-data\xiangya\BIDS' 'hpc:/ibmgpfs/cuizaixu_lab/Public_Data/EFNY/XY/BIDS' --config 'C:\Users\dell\AppData\Roaming\rclone\rclone.conf' --size-only
+```
+
+返回码为 0，4,293 个文件匹配，差异为 0。两端总大小均为 139,152,107,858 字节；集群根目录下有 134 个 `sub-XY*` 目录及 `dataset_description.json`。此次验收未比较文件内容哈希。
