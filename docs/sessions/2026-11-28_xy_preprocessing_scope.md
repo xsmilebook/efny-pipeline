@@ -2,4 +2,16 @@
 
 2026-11-28 核对仓库后，按用户要求，本轮湘雅预处理先跳过任务态 XCP-D。保留 FreeSurfer、静息态与任务态 fMRIPrep，以及静息态 XCP-D，沿用清华主分析相应参数。
 
-仓库中的 `src/imaging/background.py` 从 `task_xcpd.confounds_dir` 读取并核验逐 run 的任务协变量 TSV 和 JSON。清华[任务态流程说明](../task_background_fc.md)记录这些文件由外部 `build_task_confounds.py` 1.4.0 生成。当前仓库未收录从 events 生成这些 HRF 任务回归量的脚本。本次仅确认运行范围，未提交作业。
+仓库中的 `src/imaging/background.py` 从 `task_xcpd.confounds_dir` 读取并核验逐 run 的任务协变量 TSV 和 JSON。清华[任务态流程说明](../task_background_fc.md)记录这些文件由外部 `build_task_confounds.py` 1.4.0 生成。当时仓库未收录从 events 生成这些 HRF 任务回归量的脚本。本次仅确认运行范围，未提交作业。
+
+## 当日修订
+
+用户随后要求将场图、卷序列和事件问题的纳入判断移至预处理后的逐 run 质控。全部已采集 run 按清华参数进入对应影像流程；静息态与任务态的 fMRIPrep 25.2.5 完成后，均需校正头动 confounds。修正版作为 XCP-D 的输入。具体人数、顺序和验收口径见[根目录方案](../../PLAN.md)。
+
+任务协变量生成已列入预处理方案。集群清华正式产物的 dataset_description.json 记录生成器名和版本；首名被试 nback 的协变量 JSON 还记录原 PsychoPy CSV、扫描触发、BOLD、STC 时间偏移及 Nilearn 版本。已从原始批处理目录取得正式脚本，项目入口增加 XY 目录识别。此次修订方案并收录生成器，未提交正式预处理作业。
+
+历史线索来自 10 月 27 日开始的清华任务态 XCP-D 会话，后续记录给出了头动脚本的上级批处理目录。从该目录的 `compute_tsfMRI_events/` 找到生成器、提交脚本及 `slurm-15453298.out`。原始输入与新入口命令见[生成器说明](../task_background_fc.md#任务协变量生成)。与原 1.4.0 的函数逐一对照，算法函数一致；改动涉及被试目录身份识别、版本号和帮助文字。
+
+本地在锁定环境中取湘雅 104、283 的真实 PsychoPy 和 BIDS 数据做入口测试，手动偏移 0.96 秒仅用于接口验证。283 的 nback、SST、switch 分别生成 219×3、335×5、209×4 的矩阵。104 的三份 CSV 均缺少原生成器要求的 `Trial.started` 和 `Trial.stopped`，三个任务分别记录失败。104 的影像仍进入预处理，283 的正式协变量仍需读取其真实 fMRIPrep StartTime。临时生成物已清理。
+
+集群用仓库版生成器、清华原始输入和真实 fMRIPrep JSON 对照 `sub-THU202311180133` 已发布的三个 run。nback、SST、switch 的矩阵形状分别为 219×3、161×4、209×4，采样偏移分别为 0.96、0.96、0.959 秒。三者的列及顺序一致，输出 TSV 逐值最大绝对差均为 0，选中 CSV、原始 BOLD、触发时间、TR 和帧数与已发布来源记录一致。比较使用 1 线程和临时目录，未改写正式产物。

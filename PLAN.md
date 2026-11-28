@@ -1,5 +1,16 @@
 # Plan
 
+## 2026-11-28 湘雅 BIDS 预处理方案
+
+以清华 STC 主分析为参照，输入为 `/ibmgpfs/cuizaixu_lab/Public_Data/EFNY/XY/BIDS`。以下是待执行流程。
+
+1. **冻结输入清单。** 将主配置的 `datasets.XY.bids_dir` 指向上述目录。rest 按实际采集的 134 人、402 个 run 准备；task 用有任务 BOLD 的 132 人名单，覆盖 SST 132、nback 132、switch 130 个 run。没有采集的任务单列。全部已采集 run 进入对应的影像预处理清单，场图、缺卷和事件时长标记留到处理后评估。
+2. **FreeSurfer 和 fMRIPrep。** 使用清华主影像镜像 25.2.5，沿用 STC、输出空间、91k CIFTI、随机种子 42、`q_fat_c/high_c`、每人 6 核及 6/6 线程。先用 rest 入口完成每人的 FreeSurfer 重建；同一人的 task 入口随后复用 XY 重建目录。rest 和 task 分开保存衍生物及工作缓存。
+3. **修正头动。** 在 rest 与 task 的 25.2.5 产物上，使用各自 run 的 HMC 变换和 boldref，按清华校正口径重建六个头动参数及其扩展项、50 mm Power FD 和相应异常帧列。适配 XY 的输入、输出和任务选择，使用已有 25.2.7 头动工具。修正前保留原始 confounds；逐 run 核验来源、帧数、非头动列和修正结果，记录版本。XCP-D 使用通过核验的修正版。
+4. **静息态 XCP-D。** 沿用 26.0.2、36P、0.01–0.1 Hz、二阶滤波、dummy 0、平滑 0、FD 阈值 0、原三套 4S 图谱和 1/1 线程。先记录处理与产物验收结果。
+5. **任务协变量。** 已将清华正式生成器 1.4.0 纳入 [任务协变量入口](scripts/neuroimaging/build_task_confounds.py)，项目版本 1.4.0+efny.1 增加 XY 目录身份识别。从原始 PsychoPy CSV 重建扫描触发相对时间、条件与持续时间，沿用 SPM canonical HRF、Nilearn 0.12.1、每个 run 的 TR、帧数和 fMRIPrep STC 后的 `StartTime`。执行与验证见[任务协变量说明](docs/task_background_fc.md#任务协变量生成)。XY 生成物写入其专属目录，逐 run 保留生成成功或失败及原因。该步骤独立于前述影像预处理；按上一轮范围，XY 任务态 XCP-D 暂缓，待生成器及其产物核验后再安排 36P 与任务效应的联合回归。
+6. **预处理后决定 run 的分析用途。** 每个已采集 run 保留处理状态及失败原因；另按分析用途记录可用、待复核或排除及依据。结合 fMRIPrep 报告和影像评估畸变校正、配准、表面与头动；复核 10 段缺场图关联、35 段关联同向场图的 BOLD。对 116 号 SST 核对内部缺第 41 卷后的时间轴，对 283 号 nback 核对 14 条缺失时长的事件及实际模型。任务建模问题按任务分析用途判定，不据此预先删除影像或整名被试。
+
 为 THU 的 STC task fMRI 增加 background FC 分支：沿用 rest 的 XCP-D 设置，将 36P 与任务效应联合回归，按 SST、n-back、switch 分开保存残差时序与 FC。2026-10-28 用户授权检查更新文件并实现代码；入口和输入限制见 [使用说明](docs/task_background_fc.md)，原规划依据保留在 [修改方案](docs/task_background_fc_plan.md)。
 
 ## Scope

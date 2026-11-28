@@ -148,3 +148,27 @@ uv run --offline --no-sync --python .venv/Scripts/python.exe python -m unittest 
 - [XCP-D 26.0.2 内置 36P](https://github.com/PennLINC/xcp_d/blob/26.0.2/xcp_d/data/nuisance/36P.yml)
 - [该版本实际合并和 motion 滤波逻辑](https://github.com/PennLINC/xcp_d/blob/26.0.2/xcp_d/interfaces/censoring.py)
 - [该版本 design.tsv 输出逻辑](https://github.com/PennLINC/xcp_d/blob/26.0.2/xcp_d/workflows/bold/outputs.py)
+
+## 任务协变量生成
+
+仓库入口为 `scripts/neuroimaging/build_task_confounds.py`。原始脚本位于集群 `/ibmgpfs/cuizaixu_lab/xuxiaoyu/ADHDnetwork/batchcode/brainproject/compute_tsfMRI_events/build_task_confounds.py`，版本 1.4.0。该目录内的 `bacth_ts_confound.sh` 和 `slurm-15453298.out` 对应清华正式生成批次。仓库版本 1.4.0+efny.1 新增 XY 目录身份识别，支持 `sub-XY<日期><编号>` 和 `XY_<日期>_<编号>_<缩写>/PSYCH`，保留原始清华协议、CSV 选择规则和数值计算。
+
+输入是原始 PsychoPy CSV、BIDS BOLD/JSON 和对应的任务态 fMRIPrep 衍生 JSON。生成器按扫描触发重建事件，读取各 run 的 STC `StartTime`，在 `StartTime + 帧号 × TR` 处采样 SPM canonical HRF。输出包含各任务回归量 TSV、来源 JSON、用于建模的 events、逐 run 的 `processing_summary.tsv` 和候选 CSV 记录。rest 沿用独立 36P 流程。按[集群环境要求](cluster_usage.md)在登录节点准备依赖：
+
+```bash
+uv sync --frozen --extra task-confounds --python 3.11 --python-platform x86_64-manylinux_2_17 --link-mode copy
+```
+
+以下为 XY 的独立生成作业，从集群仓库根目录提交。`XY_PSYCH_DIR` 指向经核对且当前环境可读的原始 PsychoPy 目录；保留被试目录身份。使用独立的新输出目录，THU 历史协变量目录继续只读。申请核数及 QoS 沿用清华生成作业。
+
+```bash
+: "${XY_PSYCH_DIR:?Set XY_PSYCH_DIR to the verified XY PsychoPy root}"
+export XY_PSYCH_DIR
+log_dir="$PWD/outputs/logs/neuroimaging/xcpd/XY/task_background"
+mkdir -p "$log_dir"
+sbatch -p q_fat_c --qos=high_c -N 1 -n 1 -c 20 --chdir="$PWD" \
+  --job-name=xy_task_confounds --output="$log_dir/confounds_%j.out" --error="$log_dir/confounds_%j.err" \
+  --wrap='uv run --offline --no-sync python scripts/neuroimaging/build_task_confounds.py --psych-dir "$XY_PSYCH_DIR" --bids-dir /ibmgpfs/cuizaixu_lab/Public_Data/EFNY/XY/BIDS --fmriprep-dir "$PWD/data/interim/neuroimaging/fmriprep/XY/task" --out-dir "$PWD/data/interim/neuroimaging/xcpd/XY/task_background/custom_confounds" --tasks nback sst switch'
+```
+
+某一 run 不能按原规则生成设计时，生成器在汇总中记录原因，继续处理其他 run，最后以非零状态退出。运行后用原任务 BOLD 清单逐项对账，结合处理后的质控决定下游纳入。正式的 XY 任务态 XCP-D 仍待接入对应目录并完成核验。

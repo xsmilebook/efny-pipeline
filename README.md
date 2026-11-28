@@ -40,6 +40,8 @@ no-STC 已运行和已完成的数据、缓存均保留。
 任务态支持不带 `run-*` 的单 run 命名，缺少 STC 元数据时直接报错。
 完整命令、路径及范围说明见[任务态 STC 预处理](docs/task_fmri_preprocessing.md)。
 
+任务协变量生成入口为 `scripts/neuroimaging/build_task_confounds.py`，可读取 THU 和 XY 的原始 PsychoPy 日志及对应 fMRIPrep 时间参考。[依赖和集群运行命令](docs/task_background_fc.md#任务协变量生成)
+
 THU task 已新增 36P＋任务效应联合回归及逐 run background FC 入口，
 使用 `--scope task --task <sst|nback|switch>`，下游路径显式使用 `task_background/<task>`。
 输入准备、提交和完成审计见[任务态 background FC](docs/task_background_fc.md)，
