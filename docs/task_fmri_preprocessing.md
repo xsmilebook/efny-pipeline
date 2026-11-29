@@ -100,3 +100,15 @@ uv run --offline --no-sync efny-imaging check --stage fmriprep --dataset THU --s
 历史 STC 静息态完成记录未保存空 ignore 列表，审计将空列表与原默认 STC 行为等同，
 不因此要求重跑既有 STC 结果。
 取消 no-STC 等待任务的记录见当日会话；正在运行的任务和已有数据均不删除。
+
+## 湘雅 rest 与 task 批量执行
+
+从集群项目根目录执行以下入口。控制作业冻结两份逐 run 清单，生成以被试为行的 `outputs/tables/neuroimaging/fmriprep/XY/task/acquired_runs.csv`，直接提交两组 25.2.5 作业。FreeSurfer 由 rest 生成。两组数组均按原配置申请单被试 6 CPU、high_c、单数组并发上限 72。
+
+```bash
+logs=outputs/logs/neuroimaging/fmriprep/XY/rest
+mkdir -p "$logs"
+sbatch --chdir="$PWD" --output="$logs/prepare_%j.out" --error="$logs/prepare_%j.err" scripts/neuroimaging/submit_xy_fmriprep.sbatch
+```
+
+task 按被试 ID 从 rest 回执恢复对应的数组索引，冻结同一份索引到 ID 的映射，只调度实际有任务 BOLD 的索引。Slurm 的 aftercorr 依赖在对应 rest 成功后放行 task；失效依赖由调度器取消。task 在共享写锁内再次核验该人的 rest 完成记录、recon-all.done、双侧 white/pial 和脑分割。rest/task 各自的日志、衍生物与缓存独立。首次提交入口拒绝重复提交已有批次；中断后依据两套 submitted 清单和 Slurm 状态定位缺口。已通过 rest 验收的个体可用原 submit 入口的 --subjects 仅补交所需 task；需要等待新的 rest 数组时，另传 --rest-receipt 及对应 rest 回执。手动重试前先核对原作业已经结束。头动修正和 XCP-D 属于后续独立步骤。

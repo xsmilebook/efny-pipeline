@@ -6,7 +6,7 @@
       "subject_prefix": "sub-THU"
     },
     "XY": {
-      "bids_dir": null,
+      "bids_dir": "/ibmgpfs/cuizaixu_lab/Public_Data/EFNY/XY/BIDS",
       "subject_prefix": "sub-XY"
     }
   },

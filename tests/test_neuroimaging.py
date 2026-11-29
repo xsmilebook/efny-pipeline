@@ -287,6 +287,24 @@ class NeuroimagingTests(unittest.TestCase):
         self.assertNotIn("--mem", output.getvalue())
         self.assertFalse(module_path(self.config, "fmriprep", "logs").exists())
 
+    def test_xy_task_dependency_preserves_rest_only_gap(self):
+        cfg_path = REPO / "configs/neuroimaging_stc.json"
+        rest = load_config(cfg_path, "XY", self.root)
+        task = dict(rest, scope="task")
+        subjects = ["sub-XY0001", "sub-XY0002", "sub-XY0003"]
+        scans = [dict(subject=s) for s in subjects]
+        with patch("imaging.pipeline.subprocess.check_output", side_effect=["101", "102"]) as sbatch:
+            parent = submit(rest, "fmriprep", cfg_path, scans, None, False)
+            receipt = submit(task, "fmriprep", cfg_path, [scans[2], scans[0]], None, False, parent)
+        command = sbatch.call_args.args[0]
+        self.assertIn("--dependency=aftercorr:101", command)
+        self.assertEqual(command[command.index("--array") + 1], "0,2%72")
+        self.assertEqual(Path(command[-1]).read_text().splitlines(), subjects)
+        self.assertEqual([(r["subject"], r["job_id"]) for r in read_csv(receipt)],
+                         [(subjects[0], "102_0"), (subjects[2], "102_2")])
+        with self.assertRaises(FileNotFoundError):
+            start_container(task, "fmriprep", subjects[0], scans)
+
     def test_array_submission_freezes_subject_order_and_receipts(self):
         scans = [dict(self.scans[0], subject=f"sub-THU{index:04d}") for index in range(49)]
         with patch("imaging.pipeline.subprocess.check_output", return_value="12345;cluster\n") as sbatch:

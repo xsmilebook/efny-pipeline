@@ -286,9 +286,24 @@ def check(config: dict, stage: str, scans: list[dict]) -> None:
     print(f"{stage}: {sum(row['complete'] == 'true' for row in rows)}/{len(rows)} complete; audit={root / 'completion_audit.csv'}")
 
 
+def require_xy_reconstruction(config: dict, subject: str, rest_scans: list[dict]) -> None:
+    """Require this subject's audited rest preprocessing and completed cortical reconstruction."""
+    rest = dict(config, scope="rest")
+    assert any(row["subject"] == subject for row in rest_scans), f"No rest input: {subject}"
+    assert_completed(rest, "fmriprep", subject, rest_scans)
+    directory = module_path(rest, "freesurfer", "interim").parent / subject
+    products = ("scripts/recon-all.done", "mri/aseg.mgz", "surf/lh.white", "surf/rh.white",
+                "surf/lh.pial", "surf/rh.pial")
+    missing = [name for name in products if not (directory / name).is_file()
+               or not (directory / name).stat().st_size]
+    assert not missing, f"Incomplete rest reconstruction for {subject}: {missing}"
+
+
 def start_container(config: dict, stage: str, subject: str, scans: list[dict]) -> None:
     """Require the prepared input and current upstream output before the shell runs a container."""
     assert any(scan["subject"] == subject for scan in scans), f"Unknown subject: {subject}"
+    if stage == "fmriprep" and config["dataset"] == "XY" and config["scope"] == "task":
+        require_xy_reconstruction(config, subject, input_scans(dict(config, scope="rest")))
     for previous in UPSTREAM[stage]:
         assert_completed(config, previous, subject, scans)
     record_path(config, stage, subject).unlink(missing_ok=True)
@@ -370,8 +385,12 @@ def run_stage(config: dict, stage: str, subject: str, scans: list[dict], dry_run
         lock.rmdir()
 
 
-def submit(config: dict, stage: str, config_path: Path, scans: list[dict], subjects_file: Path | None, dry_run: bool) -> None:
+def submit(config: dict, stage: str, config_path: Path, scans: list[dict], subjects_file: Path | None,
+           dry_run: bool, rest_receipt: Path | None = None) -> Path | None:
     """Submit fMRIPrep as a throttled subject array; keep individual jobs for downstream stages."""
+    xy_task = stage == "fmriprep" and config["dataset"] == "XY" and config.get("scope") == "task"
+    if rest_receipt is not None:
+        assert xy_task, "A rest array dependency applies only to XY task fMRIPrep"
     if stage == "rest_fc":
         assert_qc_current(config, scans)
     if subjects_file:
@@ -404,11 +423,34 @@ def submit(config: dict, stage: str, config_path: Path, scans: list[dict], subje
     if stage == "fmriprep":
         stamp = datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S%f')
         subjects_path = logs / f"array_subjects_{stamp}.txt"
+        frozen = subjects
+        indices = list(range(len(subjects)))
+        array_spec = f"0-{len(subjects)-1}"
+        dependency = []
+        if rest_receipt is not None:
+            rest_logs = module_path(dict(config, scope="rest"), "fmriprep", "logs")
+            assert rest_receipt.resolve().parent == rest_logs.resolve(), "Expected a rest submission receipt"
+            rows = read_csv(rest_receipt)
+            parent, _ = rows[0]["job_id"].split("_")
+            parent_command = shlex.split(rows[0]["command"])
+            frozen = Path(parent_command[-1]).read_text(encoding="utf-8").splitlines()
+            expected = {subject: f"{parent}_{i}" for i, subject in enumerate(frozen)}
+            assert parent.isdigit() and len(expected) == len(frozen) == len(rows)
+            assert all(row["dataset"] == "XY" and row["command"] == rows[0]["command"] for row in rows)
+            assert {r["subject"]: r["job_id"] for r in rows} == expected, "Rest receipt and frozen IDs differ"
+            # Preserve parent indices even when a rest-only subject is absent from the task cohort.
+            indices = [int(expected[subject].split("_")[1]) for subject in subjects]
+            array_spec = ",".join(map(str, sorted(indices)))
+            dependency = [f"--dependency=aftercorr:{parent}", "--kill-on-invalid-dep=yes"]
+        elif xy_task:
+            rest_scans = input_scans(dict(config, scope="rest"))
+            for subject in subjects:
+                require_xy_reconstruction(config, subject, rest_scans)
         command = [
-            "sbatch", "--parsable", "--chdir", str(root), "--partition", config["slurm"]["partition"],
+            "sbatch", "--parsable", *dependency, "--chdir", str(root), "--partition", config["slurm"]["partition"],
             "--cpus-per-task", str(config["slurm"]["fmriprep_cpus"]),
             "--qos", config["slurm"]["fmriprep_qos"],
-            "--array", f"0-{len(subjects)-1}%{config['slurm']['fmriprep_max_concurrent']}",
+            "--array", f"{array_spec}%{config['slurm']['fmriprep_max_concurrent']}",
             "--output", str(logs / "array_%A_%a.out"), "--error", str(logs / "array_%A_%a.err"),
             str(script), config["dataset"], "--array", str(config_path.resolve()), str(root), str(subjects_path),
         ]
@@ -417,13 +459,15 @@ def submit(config: dict, stage: str, config_path: Path, scans: list[dict], subje
         else:
             # Freeze the selected order before submission; later prepare/subset edits cannot remap tasks.
             with subjects_path.open("x", encoding="utf-8", newline="\n") as stream:
-                stream.write("\n".join(subjects) + "\n")
+                stream.write("\n".join(frozen) + "\n")
             job = subprocess.check_output(command, text=True).strip().split(";")[0]
             submitted = [dict(dataset=config["dataset"], subject=subject, job_id=f"{job}_{index}",
-                              command=shlex.join(command)) for index, subject in enumerate(subjects)]
-            write_csv(logs / f"submitted_{stamp}.csv", submitted)
+                              command=shlex.join(command)) for index, subject in zip(indices, subjects)]
+            receipt = logs / f"submitted_{stamp}.csv"
+            write_csv(receipt, submitted)
             print(f"Submitted fMRIPrep array {job}: {len(subjects)} subjects, "
                   f"max concurrent={config['slurm']['fmriprep_max_concurrent']}")
+            return receipt
         return
     for subject in subjects:
         command = [
@@ -454,10 +498,12 @@ def main() -> None:
     parser.add_argument("--stage", choices=STAGES)
     parser.add_argument("--subject")
     parser.add_argument("--subjects", type=Path, help="Explicit sub-ID list; subset submission or input selection.")
+    parser.add_argument("--rest-receipt", type=Path, help="XY task array dependency from its rest submission receipt.")
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--tool-version")
     parser.add_argument("--container-command", nargs=argparse.REMAINDER)
     args = parser.parse_args()
+    assert args.rest_receipt is None or args.command == "submit", "--rest-receipt requires submit"
     config = load_config(args.config, args.dataset, args.project_root, args.scope, args.task)
     if args.scope == "task":
         assert not config["fmriprep"]["ignore"], "Task primary analysis requires STC with an empty ignore list"
@@ -502,7 +548,7 @@ def main() -> None:
             )
         elif args.command == "submit":
             assert args.stage, "submit requires --stage"
-            submit(config, args.stage, args.config, scans, args.subjects, args.dry_run)
+            submit(config, args.stage, args.config, scans, args.subjects, args.dry_run, args.rest_receipt)
         elif args.command == "check":
             assert args.stage in ("fmriprep", "xcpd", "background_fc"), "check supports container stages and background_fc"
             if args.subject:

@@ -74,6 +74,13 @@ mkdir -p "${LOG_DIR}/locks"
 lock="${LOG_DIR}/locks/${subject}.lock"
 mkdir "$lock"
 trap 'rmdir "$lock"' EXIT
+if [[ "$dataset" == XY ]]; then
+    shared_dir="$(dirname "$LOG_DIR")/reconstruction_locks"
+    mkdir -p "$shared_dir"
+    shared_lock="$shared_dir/${subject}.lock"
+    mkdir "$shared_lock"
+    trap 'rmdir "$shared_lock" "$lock"' EXIT
+fi
 uv run --offline --no-sync efny-imaging start-container \
     --scope task --stage fmriprep --dataset "$dataset" --subject "$subject" \
     --config "$config" --project-root "$project_root"

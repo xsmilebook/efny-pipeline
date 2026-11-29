@@ -38,6 +38,7 @@ no-STC 已运行和已完成的数据、缓存均保留。
 使用 `efny-imaging prepare --scope task` 准备输入清单，
 再使用 `efny-imaging submit --scope task --stage fmriprep` 提交；被试清单需先审核。
 任务态支持不带 `run-*` 的单 run 命名，缺少 STC 元数据时直接报错。
+湘雅直接批量提交 rest 与有任务采集的 task，使用[共享 FreeSurfer 的 XY 入口](docs/task_fmri_preprocessing.md#湘雅-rest-与-task-批量执行)。
 完整命令、路径及范围说明见[任务态 STC 预处理](docs/task_fmri_preprocessing.md)。
 
 任务协变量生成入口为 `scripts/neuroimaging/build_task_confounds.py`，可读取 THU 和 XY 的原始 PsychoPy 日志及对应 fMRIPrep 时间参考。[依赖和集群运行命令](docs/task_background_fc.md#任务协变量生成)
