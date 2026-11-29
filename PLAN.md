@@ -1,5 +1,16 @@
 # Plan
 
+## 2026-11-29 湘雅按清华方式执行的实施清单
+
+本节细化 11 月 28 日方案。FreeSurfer 的生产作业就是每名被试的静息态 fMRIPrep；该被试的任务态 fMRIPrep 复用同一解剖重建。下列事项待实施。
+
+1. [ ] **配置并冻结采集范围。** 在 `configs/neuroimaging_stc.json` 填入 `datasets.XY.bids_dir=/ibmgpfs/cuizaixu_lab/Public_Data/EFNY/XY/BIDS`。复用 `efny-imaging prepare --dataset XY --stage fmriprep`，分别指定 `--scope rest` 和 `--scope task`。task 通过 `--subjects` 传入有任务 BOLD 的名单。逐 run 与正式 BIDS 对账：rest 134 人／402 段；task 132 人／394 段（SST 132、nback 132、switch 130）。148、202 的 rest 保留，task 记为未采集。清单一次生成；后续试跑与补交仅在 submit 传子集。
+2. [ ] **先验证一个被试的共享重建。** 建议选已有三种任务的 `sub-XY202508160283`。先单独提交 `run_fmriprep.sbatch` 的 rest 作业，使用 25.2.5、STC、91k、6 核／6 线程及 high_c。通过现有 rest 完成审计，核对 `data/interim/neuroimaging/freesurfer/XY/<subject>/` 的 `scripts/recon-all.done`、左右半球 white/pial 表面及 `mri/aseg.mgz`；首例也完成共享模板初始化。再提交该人的 `run_fmriprep_task.sbatch`，检查作业日志、两次实际挂载的宿主 FreeSurfer 路径、独立的 rest/task 衍生物及预期各 3 个 run。
+3. [ ] **落实逐被试依赖。** 在 `src/imaging/pipeline.py` 的 XY task 提交前与 `start-container` 中，用同一被试的 rest 配置和 rest 清单读取已完成记录，并核验对应重建产物。在两个 fMRIPrep sbatch 中给同一 XY 被试共用一个写锁，覆盖直接 sbatch 或重试时 rest/task 同时启动的情况；沿用各 scope 原有日志和缓存。批量先提交其余 rest 被试，再按“有 task 采集 ∩ rest 已通过 ∩ 尚未提交或完成 task”的被试 ID 生成 task 提交名单。利用现有数组和冻结回执分批提交；两份名单长度不同，跨数组依赖不得按相同下标配对。记录失败者和失败阶段，只补交受影响项。
+4. [ ] **接入两个 scope 的 25.2.7 头动修正。** 复用 `recompute_motion_25_2_7.sh` 的计算和 `refresh_thu_rest_confounds.py` 的逐 run 审计，按 dataset、scope 和冻结清单解析 XY HMC 变换、boldref、原 TSV/JSON。保留 THU 现有调用。按既有算法重建 24 个头动项、50 mm Power FD 及异常帧列。按被试／scope 分开暂存，逐 run 验证身份、帧数、非头动列；备份原件，成功发布整组修正文件后写入与本次上游完成记录关联的 `confounds_override`。部分失败可从备份恢复或重试，完成标记最后写。
+5. [ ] **接入下游。** XY rest 的 XCP-D 在提交与容器启动时均核验本被试 rest 的修正记录；上游重跑后旧记录失效。复用 `run_xcpd.sbatch` 的 26.0.2、36P、原滤波、图谱、1 核／1 线程，验收去噪 CIFTI、三套图谱时序及帧数。task fMRIPrep 完成后，可独立使用已入库的 `build_task_confounds.py`、核对后的 XY PsychoPy 路径和实际逐 run StartTime 生成任务设计。任务设计失败仅记录到对应 run。XY 任务态 XCP-D 维持暂缓。
+6. [ ] **验证、部署与验收。** 定向检验 rest 尚未通过、rest/task 名单错位、同被试并发、头动修正不完整和上游重跑后的拒绝路径；用 dry-run 核对参数、名单、挂载及批次。通过 Git 同步代码和 uv 环境后，按“首人闭环 → 余下批次”在 q_fat_c 执行。首人闭环包括 rest XCP-D 修正后产物和 task 头动修正。清单保留所有已采集 run 的处理状态与失败原因。预处理后按分析用途检查场图／配准、表面、头动、116 SST 时间轴、283 nback 事件等，给出逐 run 结论并按被试汇总。
+
 ## 2026-11-28 湘雅 BIDS 预处理方案
 
 以清华 STC 主分析为参照，输入为 `/ibmgpfs/cuizaixu_lab/Public_Data/EFNY/XY/BIDS`。以下是待执行流程。
