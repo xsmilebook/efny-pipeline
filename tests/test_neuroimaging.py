@@ -287,6 +287,26 @@ class NeuroimagingTests(unittest.TestCase):
         self.assertNotIn("--mem", output.getvalue())
         self.assertFalse(module_path(self.config, "fmriprep", "logs").exists())
 
+    def test_xy_rest_xcpd_requires_current_published_motion(self):
+        config = dict(self.config, dataset="XY", scope="rest")
+        sub = self.scans[0]["subject"]
+        marker = {"completed_at_utc": "current"}
+        path = self.root / "publication.json"
+        with patch("imaging.pipeline.assert_completed", return_value=marker):
+            with self.assertRaisesRegex(AssertionError, "Uncorrected"):
+                start_container(config, "xcpd", sub, self.scans)
+            motion = dict(motion_version="25.2.7", upstream_completed_at_utc="old",
+                          job_id="42", audit_record=str(path))
+            marker["confounds_override"] = motion
+            with self.assertRaises(AssertionError):
+                start_container(config, "xcpd", sub, self.scans)
+            motion["upstream_completed_at_utc"] = "current"
+            path.write_text("{}")
+            with self.assertRaises(AssertionError):
+                start_container(config, "xcpd", sub, self.scans)
+            path.write_text(json.dumps(dict(confounds_override={"job_id": "42"}, runs=3, replaced_files=6)))
+            start_container(config, "xcpd", sub, self.scans)
+
     def test_xy_task_dependency_preserves_rest_only_gap(self):
         cfg_path = REPO / "configs/neuroimaging_stc.json"
         rest = load_config(cfg_path, "XY", self.root)

@@ -299,13 +299,25 @@ def require_xy_reconstruction(config: dict, subject: str, rest_scans: list[dict]
     assert not missing, f"Incomplete rest reconstruction for {subject}: {missing}"
 
 
+def require_container_upstream(config: dict, stage: str, subject: str, scans: list[dict]) -> None:
+    """Require current upstream markers, including published 25.2.7 motion for XY rest XCP-D."""
+    for previous in UPSTREAM[stage]:
+        marker = assert_completed(config, previous, subject, scans)
+        if stage == "xcpd" and config["dataset"] == "XY" and config["scope"] == "rest":
+            motion = marker.get("confounds_override", {})
+            assert motion.get("motion_version") == "25.2.7", f"Uncorrected XY rest confounds: {subject}"
+            assert motion["upstream_completed_at_utc"] == marker["completed_at_utc"], subject
+            publication = json.loads(Path(motion["audit_record"]).read_text())
+            assert publication.get("confounds_override", {}).get("job_id") == motion["job_id"], subject
+            assert publication["replaced_files"] == 2 * publication["runs"], subject
+
+
 def start_container(config: dict, stage: str, subject: str, scans: list[dict]) -> None:
     """Require the prepared input and current upstream output before the shell runs a container."""
     assert any(scan["subject"] == subject for scan in scans), f"Unknown subject: {subject}"
     if stage == "fmriprep" and config["dataset"] == "XY" and config["scope"] == "task":
         require_xy_reconstruction(config, subject, input_scans(dict(config, scope="rest")))
-    for previous in UPSTREAM[stage]:
-        assert_completed(config, previous, subject, scans)
+    require_container_upstream(config, stage, subject, scans)
     record_path(config, stage, subject).unlink(missing_ok=True)
     if config.get("scope") == "task" and stage == "xcpd":
         subset = [s for s in scans if s["subject"] == subject]
@@ -406,8 +418,7 @@ def submit(config: dict, stage: str, config_path: Path, scans: list[dict], subje
     assert set(subjects) <= {row["subject"] for row in scans}, "Submission subject missing from input inventory"
     if stage in ("xcpd", "head_motion", "rest_fc", "background_fc"):
         for subject in subjects:
-            for previous in UPSTREAM[stage]:
-                assert_completed(config, previous, subject, scans)
+            require_container_upstream(config, stage, subject, scans)
             if config.get("scope") == "task" and stage == "xcpd":
                 validate_background_inputs(config, [s for s in scans if s["subject"] == subject])
     root = Path(config["project_root"])

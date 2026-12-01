@@ -1,4 +1,4 @@
-"""Audit corrected THU rest confounds, then replace inputs and restart downstream analysis."""
+"""Audit and publish corrected rest confounds; the historical THU branch rebuilds downstream outputs."""
 
 import argparse
 import csv
@@ -72,6 +72,10 @@ def audit_run(config: dict, scan: dict, source_root: Path) -> dict:
             observed = np.array([row[columns.index(name + suffix)] for row in new[1:]], dtype=float)
             np.testing.assert_allclose(observed, expected, rtol=1e-7, atol=1e-9, err_msg=f"{source}: {name}{suffix}")
     metadata = json.loads(source.with_suffix(".json").read_text())
+    if config.get("dataset") == "XY":
+        original = json.loads(target.with_suffix(".json").read_text())
+        assert {k: v for k, v in original.items() if not k.startswith("motion_outlier")} == {
+            k: v for k, v in metadata.items() if not k.startswith("motion_outlier")}, source
     assert metadata["framewise_displacement"]["Units"] == "mm", source
     assert all(metadata[name]["Units"] == ("rad" if name.startswith("rot") else "mm") for name in motion), source
     # Corrected FD can legitimately add/remove spike columns; verify the documented rule.
@@ -97,25 +101,45 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--source", type=Path, required=True)
     parser.add_argument("--apply", action="store_true", help="Replace confounds, delete old downstream data, and resubmit.")
+    parser.add_argument("--xy-rest", action="store_true",
+                        help="Publish the first XY rest correction from its frozen batch; retain downstream directories.")
     args = parser.parse_args()
     config_path = Path("configs/neuroimaging_stc.json").resolve()
-    config = load_config(config_path, "THU")
+    config = load_config(config_path, "XY" if args.xy_rest else "THU")
     assert config["scope"] == "rest" and not config["fmriprep"]["ignore"]
     root = Path(config["project_root"]).resolve()
     assert root == Path.cwd().resolve(), "Run from the configured cluster project root"
     scans = input_scans(config)
     subjects = sorted({scan["subject"] for scan in scans})
     fmriprep_logs = module_path(config, "fmriprep", "logs")
-    assert subjects == (fmriprep_logs / "reference_subjects_success.txt").read_text().splitlines()
+    if args.xy_rest:
+        import fcntl
+        # Serialize official publication; the lock is released automatically at process exit.
+        publish_lock = (fmriprep_logs / "motion_publication.lock").open("a")
+        fcntl.flock(publish_lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        batch = args.source.resolve().parent
+        assert subjects == (batch / "subjects.txt").read_text().splitlines()
+        upstream = json.loads((batch / "upstream.json").read_text())
+        assert set(upstream) == set(subjects)
+        assert not list(module_path(config, "xcpd", "logs").glob("submitted_*.csv")), "XY XCP-D already submitted"
+        motion_job = (batch / "motion_job.txt").read_text().strip()
+        assert motion_job.isdigit()
+        states = subprocess.check_output(["sacct", "-XnP", "-j", motion_job, "-o", "JobID%80,State,ExitCode"], text=True)
+        assert set(states.splitlines()) == {f"{motion_job}_{i}|COMPLETED|0:0" for i in range(len(subjects))}
+    else:
+        assert subjects == (fmriprep_logs / "reference_subjects_success.txt").read_text().splitlines()
     expected = {Path(scan["subject"]) / scan["func_dir"] / (scan["scan_id"] + "_desc-confounds_timeseries.tsv") for scan in scans}
     assert {path.relative_to(args.source) for path in args.source.glob("sub-*/func/*confounds*.tsv")} == expected
     assert {path.relative_to(args.source).with_suffix(".tsv") for path in args.source.glob("sub-*/func/*confounds*.json")} == expected
     for subject in subjects:
-        assert_completed(config, "fmriprep", subject, scans)
+        marker = assert_completed(config, "fmriprep", subject, scans)
+        if args.xy_rest:
+            assert upstream[subject] == marker["completed_at_utc"] and "confounds_override" not in marker, subject
     for stage in ("fmriprep", "xcpd", "head_motion", "rest_fc"):
         assert not list((module_path(config, stage, "logs") / "locks").glob("*")), f"Active {stage} locks"
     active = subprocess.check_output(["squeue", "--noheader", "--user", os.environ["USER"], "--format=%i|%j"], text=True)
-    assert not any(name in active for name in ("run_xcpd", "run_head_motion", "run_rest_fc", "efny_xcpd", "efny_head_motion", "efny_rest_fc")), active
+    if not args.xy_rest:
+        assert not any(name in active for name in ("run_xcpd", "run_head_motion", "run_rest_fc", "efny_xcpd", "efny_head_motion", "efny_rest_fc")), active
     job = os.environ["SLURM_JOB_ID"]
     logs = fmriprep_logs / f"confounds_refresh_{job}"
     logs.mkdir()
@@ -125,6 +149,9 @@ def main() -> None:
                    worktree_dirty=bool(subprocess.check_output(["git", "status", "--porcelain"], text=True).strip()),
                    command=["python", *os.sys.argv], resolved_config=config, numpy_version=np.__version__,
                    nibabel_version=nib.__version__, fmriprep_was_rerun=False)
+    if args.xy_rest:
+        receipt.update(motion_version="25.2.7", motion_array=motion_job,
+                       motion_command=(batch / "command.txt").read_text().strip())
     record = logs / "refresh.json"
     record.write_text(json.dumps(receipt, indent=2) + "\n")
     rows = []
@@ -162,13 +189,24 @@ def main() -> None:
             os.replace(temporary, target)
     replacement = dict(replaced_at_utc=datetime.now(timezone.utc).isoformat(), source_root=str(args.source),
                        audit_record=str(record), job_id=job, reason="User-supplied correction of MCFLIRT motion confounds")
+    if args.xy_rest:
+        replacement.update(reason="Motion reconstructed from original XY rest HMC transforms and boldref",
+                           motion_version="25.2.7", motion_array=motion_job)
     for subject in subjects:
         path = fmriprep_logs / "completed" / f"{subject}.json"
         marker = json.loads(path.read_text())
         marker["confounds_override"] = replacement
-        path.write_text(json.dumps(marker, indent=2) + "\n")
+        if args.xy_rest:
+            marker["confounds_override"] = dict(replacement, upstream_completed_at_utc=upstream[subject])
+        temporary = path.with_suffix(".json.tmp")
+        temporary.write_text(json.dumps(marker, indent=2) + "\n")
+        temporary.replace(path)
     receipt.update(confounds_override=replacement, replaced_files=2 * len(rows))
     record.write_text(json.dumps(receipt, indent=2) + "\n")
+
+    if args.xy_rest:
+        print(f"Published {len(rows)} audited XY rest runs for {len(subjects)} subjects", flush=True)
+        return
 
     # Archive audit history and small tables; old denoised images, caches and FC are discarded.
     for stage in ("xcpd", "head_motion", "rest_fc"):
