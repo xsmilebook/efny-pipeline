@@ -7,22 +7,29 @@
 
 module load singularity/3.7.0
 
-# Task adaptation of the user-supplied brainproject script; the recomputation is unchanged.
-# Usage: bash recompute_motion_25_2_7.sh SUBJECT OUT_DIRECTORY OLD_TASK_DIRECTORY
-# Process all acquired task runs for the specified subject, including runs without task regressors.
+# Recompute THU task or XY rest motion from the original HMC transforms and reference.
+# For a Slurm array, supply --array as SUBJECT and the frozen subject list as argument four.
 set -euo pipefail
 
-if [[ $# -ne 3 ]]; then
-    echo "Usage: bash $0 SUBJECT OUT_DIRECTORY OLD_TASK_DIRECTORY" >&2
+if [[ $# -ne 3 && ! ( $# -eq 4 && $1 == --array ) ]]; then
+    echo "Usage: bash $0 SUBJECT OUT_DIRECTORY FMRIPREP_DIRECTORY [ARRAY_SUBJECTS]" >&2
     exit 2
 fi
 subj="$1"
+if [[ "$subj" == --array ]]; then
+    mapfile -t subjects < "${4:?Frozen subjects required}"
+    subj="${subjects[SLURM_ARRAY_TASK_ID]}"
+fi
 Out="$2"
 OLD="$3"
 [[ -n "$subj" && -n "$Out" ]] || { echo 'Both arguments are required.' >&2; exit 2; }
 
 IMAGE='/ibmgpfs/cuizaixu_lab/xuhaoshu/packages/singularity/fmriprep-25.2.7.simg'
-[[ "${OLD%/}" == */fmriprep/THU/task ]] || { echo 'Expected the THU task derivative root.' >&2; exit 2; }
+case "${OLD%/}" in
+    */fmriprep/THU/task) scope=task ;;
+    */fmriprep/XY/rest) scope=rest; [[ "$subj" == sub-XY* ]] ;;
+    *) echo "Unexpected fMRIPrep derivative root: $OLD" >&2; exit 2 ;;
+esac
 mkdir -p "$Out"
 [[ "$(readlink -f "$OLD")" != "$(readlink -f "$Out")" ]] || exit 1
 export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1 NUMEXPR_NUM_THREADS=1
@@ -31,7 +38,7 @@ export SINGULARITYENV_MKL_NUM_THREADS=1 SINGULARITYENV_NUMEXPR_NUM_THREADS=1
 
 singularity exec --cleanenv \
     --bind "$OLD:/old:ro" --bind "$Out:/out:rw" \
-    "$IMAGE" python - "$subj" <<'PY'
+    "$IMAGE" python - "$subj" "$scope" <<'PY'
 import gzip, json, shutil, sys, tempfile
 from pathlib import Path
 import numpy as np
@@ -52,11 +59,12 @@ motion24 = [p + s for p in ('trans_x', 'trans_y', 'trans_z', 'rot_x', 'rot_y', '
             for s in ('', '_derivative1', '_power2', '_derivative1_power2')]
 suffix = '_desc-confounds_timeseries.tsv'
 files = sorted((root / subject / 'func').glob('*_task-*_desc-confounds_timeseries.tsv'))
+tasks = ('task-rest',) if sys.argv[2] == 'rest' else ('task-sst', 'task-nback', 'task-switch')
 assert all(p.name.split('_')[0] == subject and
            next(part for part in p.name.split('_') if part.startswith('task-'))
-           in ('task-sst', 'task-nback', 'task-switch') for p in files)
+           in tasks for p in files)
 if not files:
-    raise SystemExit('No matching task confounds files found.')
+    raise SystemExit('No matching confounds files found.')
 
 failed = 0
 for tsv in files:
@@ -103,6 +111,13 @@ for tsv in files:
         table = spike_regressors(table, criteria={
             'framewise_displacement': ('>', FD_THRESHOLD),
             'std_dvars': ('>', DVARS_THRESHOLD)}, lags=[0])
+
+        if sys.argv[2] == 'rest':
+            # Preserve the original serialization of every regressor outside the correction.
+            original = pd.read_csv(tsv, sep='\t', dtype=str, keep_default_na=False)
+            unchanged = [c for c in table if c not in motion24 and c != 'framewise_displacement'
+                         and not c.startswith('motion_outlier')]
+            table[unchanged] = original[unchanged]
 
         target = out / tsv.relative_to(root)
         target.parent.mkdir(parents=True, exist_ok=True)

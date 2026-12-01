@@ -361,3 +361,6 @@ destination in that case. Other subjects and non-CSV files are untouched.
 selected destinations, missing tasks, and MATLAB version. See the
 [Chinese extraction guide](docs/psychopy_csv_extraction.md) for boundaries and
 validation instructions.
+
+湘雅静息态使用 `recompute_motion_25_2_7.sh --array <staging> <XY/rest> <subjects>`
+按冻结名单重算头动，再核验、发布修正后的 confounds 并提交静息态 XCP-D。
