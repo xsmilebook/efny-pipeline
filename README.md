@@ -363,4 +363,4 @@ selected destinations, missing tasks, and MATLAB version. See the
 validation instructions.
 
 湘雅静息态使用 `recompute_motion_25_2_7.sh --array <staging> <XY/rest> <subjects>`
-按冻结名单重算头动，再核验、发布修正后的 confounds 并提交静息态 XCP-D。
+按冻结名单重算头动，使用 `refresh_thu_rest_confounds.sbatch --xy-rest --source <batch>/corrected --apply` 核验并发布，再提交静息态 XCP-D。批次清单、发布条件和命令见[执行记录](docs/sessions/2026-12-01_xy_rest_motion_xcpd.md)。
